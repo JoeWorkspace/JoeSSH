@@ -11,6 +11,39 @@ before submission.
 Device-specific sync endpoints require prior registration. Requests for unknown
 devices return `404 Not Found` with `code: "unknown_device"`.
 
+## Device Secrets
+
+Registration is the only anonymous-capable route, so `device_id` alone cannot be
+an identity: on a ledger shared by more than one client, naming another device's
+id would be enough to read its stream and to write changes attributed to it. The
+service therefore issues an ownership secret the first time a `device_id` is
+established:
+
+- `POST /v1/devices/register` returns `device_secret` **only on the response that
+  created the device record**. The ledger stores a SHA-256 digest, never the
+  plaintext, so the service cannot re-issue a lost secret — losing it means
+  re-registering a new device id.
+- Registering an existing `device_id` requires that id's secret in the request
+  body. A wrong or missing secret returns `403 Forbidden` with
+  `code: "device_secret_invalid"`, which is what stops a fresh client (or an
+  attacker) from claiming a device id it does not own.
+- `POST /v1/sync/push` requires `device_secret` in the JSON body.
+- `GET /v1/sync/pull` requires the secret in the `X-Device-Secret` request
+  header. It is deliberately not a query parameter: query strings land in
+  reverse-proxy access logs, `Referer` headers, and browser history.
+
+Secret comparison is constant-time over SHA-256 digests of both sides, so response
+timing does not leak the expected value's length or content. A v0 ledger migrated
+from an earlier release has no digest for its existing devices; those records stay
+unclaimed until the device re-registers once, which is the same path as a first
+registration.
+
+Device secrets are per-device ownership proof, not per-user isolation. The ledger
+is a single stream shared by one operator's devices, so a device that holds its
+own secret still reads changes pushed by the other devices in the same ledger.
+Keeping a ledger private to one operator remains the job of
+`ATLASTERM_SYNC_AUTH_TOKEN` plus the loopback-bind rule described below.
+
 `GET /healthz` is public for process probes. Device registration, push, and
 pull routes can be protected by setting `ATLASTERM_SYNC_AUTH_TOKEN`; when
 configured, sync clients must send:
@@ -69,7 +102,8 @@ binds. Non-loopback binds reject permissive CORS at startup; use
 callers. Do not combine permissive CORS with `ATLASTERM_SYNC_CORS_ORIGINS`;
 ambiguous CORS modes fail startup. When an origin allowlist is configured, it
 allows `GET`, `POST`, and `OPTIONS` with the `Authorization` and `Content-Type`
-request headers.
+request headers, plus `X-Device-Secret` so browser callers can present device
+ownership proof on sync reads.
 
 By default the service keeps its sync ledger in process memory. Set
 `ATLASTERM_SYNC_RATE_LIMIT` to configure the per-second request rate limit
@@ -161,21 +195,29 @@ characters, or Unicode format characters. Invalid registration fields return
 ```json
 {
   "device_id": "optional-existing-device-uuid",
+  "device_secret": "required-only-when-device_id-is-an-existing-device",
   "platform": "ios",
   "app_version": "0.1.0",
   "display_name": "Alex's iPhone"
 }
 ```
 
-Response:
+Response for a newly established device:
 
 ```json
 {
   "device_id": "0af7b567-8c34-4318-8c6b-31cddfc36e6f",
+  "device_secret": "deadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeef",
   "sync_cursor": "0",
   "server_time": "2026-05-24T00:00:00Z"
 }
 ```
+
+`device_secret` is present only on the registration that created the record. A
+re-registration response omits it and the client keeps the secret it already
+holds. Registering an existing `device_id` without the matching `device_secret`
+in the request body returns `403 Forbidden` with
+`code: "device_secret_invalid"`.
 
 Registration can return `413 Payload Too Large` with
 `code: "ledger_quota_exceeded"` when the new device record would exceed the
@@ -198,6 +240,7 @@ is accepted.
 ```json
 {
   "device_id": "0af7b567-8c34-4318-8c6b-31cddfc36e6f",
+  "device_secret": "deadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeef",
   "base_cursor": "server-1",
   "changes": [
     {
@@ -239,6 +282,8 @@ Push validation errors:
   `code: "invalid_cursor"`.
 - An unregistered `device_id` returns `404 Not Found` with
   `code: "unknown_device"`.
+- A missing or wrong `device_secret` for a registered `device_id` returns
+  `403 Forbidden` with `code: "device_secret_invalid"`.
 - A push with more than `ATLASTERM_SYNC_MAX_PUSH_CHANGES`, a ledger already at
   `ATLASTERM_SYNC_MAX_STORED_CHANGES`, or an update that would exceed
   `ATLASTERM_SYNC_MAX_LEDGER_BYTES` returns `413 Payload Too Large` with
@@ -252,6 +297,10 @@ Push validation errors:
 ## Pull Changes
 
 `GET /v1/sync/pull?device_id=0af7b567-8c34-4318-8c6b-31cddfc36e6f&since=server-1&limit=100`
+
+```http
+X-Device-Secret: deadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeef
+```
 
 Status: `200 OK`
 
@@ -294,6 +343,9 @@ Pull validation errors:
   `code: "invalid_sync_request"`.
 - An unregistered `device_id` returns `404 Not Found` with
   `code: "unknown_device"`.
+- A missing `X-Device-Secret` header, a header that is not valid UTF-8, or a
+  secret that does not belong to `device_id` returns `403 Forbidden` with
+  `code: "device_secret_invalid"`.
 
 ## Admin Snapshot
 
