@@ -17,6 +17,16 @@ use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::oneshot;
 use tokio::task::JoinSet;
 
+/// Upper bound on concurrently proxied connections for a single forward.
+///
+/// Without a cap, each accepted client costs a task plus two socket buffers and
+/// an outbound dial, so a fast local connection loop can drive the process into
+/// memory exhaustion — and, for an SSH-backed forward, into exhausting the
+/// remote `MaxSessions` budget. 256 is well above any interactive or
+/// port-forwarding workload this app drives and far below where the process
+/// runs out of descriptors.
+pub const MAX_CONCURRENT_FORWARD_CONNECTIONS: usize = 256;
+
 /// A running forwarder. Dropping or calling [`TcpForwardHandle::shutdown`]
 /// stops accepting new connections and cancels in-flight copies and dials.
 #[derive(Debug)]
@@ -79,6 +89,23 @@ where
     F: Future<Output = io::Result<S>> + Send + 'static,
     S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
 {
+    spawn_forward_with_dialer_limited(bind_addr, dial, MAX_CONCURRENT_FORWARD_CONNECTIONS).await
+}
+
+/// [`spawn_forward_with_dialer`] with an explicit concurrency cap.
+///
+/// The cap is a parameter so tests can exercise the shedding path with a
+/// handful of connections instead of 256.
+async fn spawn_forward_with_dialer_limited<D, F, S>(
+    bind_addr: &str,
+    dial: D,
+    max_connections: usize,
+) -> io::Result<TcpForwardHandle>
+where
+    D: Fn(SocketAddr) -> F + Send + Sync + 'static,
+    F: Future<Output = io::Result<S>> + Send + 'static,
+    S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
+{
     let listener = TcpListener::bind(bind_addr).await?;
     let bound_addr = listener.local_addr()?;
     let accepted = Arc::new(AtomicU64::new(0));
@@ -94,7 +121,32 @@ where
                 _ = &mut shutdown_rx => break,
                 Some(_) = connections.join_next(), if !connections.is_empty() => {},
                 accepted_conn = listener.accept() => {
-                    let Ok((inbound, peer)) = accepted_conn else { break };
+                    let (inbound, peer) = match accepted_conn {
+                        Ok(accepted) => accepted,
+                        // A per-connection accept error (ECONNABORTED, EMFILE,
+                        // a transient RST during the handshake) says nothing
+                        // about the listener. Ending the loop here would leave
+                        // the forward bound and advertised while silently
+                        // refusing every later client, so back off briefly and
+                        // keep serving.
+                        Err(error) => {
+                            if is_fatal_accept_error(&error) {
+                                break;
+                            }
+                            tokio::time::sleep(ACCEPT_BACKOFF).await;
+                            continue;
+                        }
+                    };
+
+                    // Shed load above the cap rather than queueing without
+                    // bound: a dropped connection is visible to the client as a
+                    // closed socket, while an unbounded backlog shows up as the
+                    // process running out of memory or descriptors.
+                    if connections.len() >= max_connections {
+                        drop(inbound);
+                        continue;
+                    }
+
                     accept_accepted.fetch_add(1, Ordering::SeqCst);
                     let dial = Arc::clone(&dial);
                     connections.spawn(async move {
@@ -114,6 +166,24 @@ where
         accepted,
         shutdown_tx: Some(shutdown_tx),
     })
+}
+
+/// How long the accept loop pauses after a recoverable accept error.
+const ACCEPT_BACKOFF: std::time::Duration = std::time::Duration::from_millis(50);
+
+/// True only for accept errors that prove the listener itself is unusable.
+///
+/// The check is deliberately an allowlist of fatal kinds rather than a denylist
+/// of recoverable ones. `ECONNABORTED`, `EMFILE`, `ENFILE`, `ENOBUFS` and a
+/// handshake reset are all conditions on a single pending connection, and Rust
+/// folds several of them into `ErrorKind::Other` — so anything not positively
+/// identified here is treated as recoverable, which is the direction that
+/// cannot silently retire a healthy forward.
+fn is_fatal_accept_error(error: &io::Error) -> bool {
+    matches!(
+        error.kind(),
+        io::ErrorKind::InvalidInput | io::ErrorKind::AddrNotAvailable
+    )
 }
 
 /// Copy bytes bidirectionally between the inbound client and the target stream
@@ -309,5 +379,76 @@ mod tests {
             .await
             .expect("stopping a forward must cancel a pending target connection")
             .unwrap();
+    }
+
+    #[tokio::test]
+    async fn connections_over_the_cap_are_shed_not_queued() {
+        // A dialer that never completes holds each accepted connection in the
+        // task set, so the cap is what stops the set from growing without
+        // bound. The third connection must be closed rather than admitted.
+        let (dial_started, mut dials) = tokio::sync::mpsc::unbounded_channel();
+        let handle = spawn_forward_with_dialer_limited(
+            "127.0.0.1:0",
+            move |_peer| {
+                let dial_started = dial_started.clone();
+                async move {
+                    dial_started.send(()).unwrap();
+                    std::future::pending::<io::Result<TcpStream>>().await
+                }
+            },
+            2,
+        )
+        .await
+        .unwrap();
+        let addr = handle.bound_addr();
+
+        let first = TcpStream::connect(addr).await.unwrap();
+        dials.recv().await.expect("first dial should start");
+        let second = TcpStream::connect(addr).await.unwrap();
+        dials.recv().await.expect("second dial should start");
+
+        // Both slots are occupied, so this client is accepted by the OS and
+        // immediately dropped by the forwarder: no third dial, and the socket
+        // reads EOF.
+        let mut third = TcpStream::connect(addr).await.unwrap();
+        let mut buffer = [0_u8; 1];
+        let read = tokio::time::timeout(std::time::Duration::from_secs(2), third.read(&mut buffer))
+            .await
+            .expect("a shed connection must be closed rather than held open");
+        assert!(matches!(read, Ok(0) | Err(_)));
+
+        assert!(
+            tokio::time::timeout(std::time::Duration::from_millis(200), dials.recv())
+                .await
+                .is_err(),
+            "the capped forward must not start a dial for a shed connection"
+        );
+
+        drop(first);
+        drop(second);
+        drop(handle);
+    }
+
+    #[test]
+    fn accept_error_classification_keeps_recoverable_errors_non_fatal() {
+        // Connection-level conditions must not retire the listener.
+        for kind in [
+            io::ErrorKind::ConnectionAborted,
+            io::ErrorKind::ConnectionReset,
+            io::ErrorKind::OutOfMemory,
+            io::ErrorKind::Other,
+            io::ErrorKind::WouldBlock,
+        ] {
+            assert!(
+                !is_fatal_accept_error(&io::Error::new(kind, "transient")),
+                "{kind:?} must be treated as recoverable"
+            );
+        }
+
+        // A listener that lost its address cannot be served any further.
+        assert!(is_fatal_accept_error(&io::Error::new(
+            io::ErrorKind::AddrNotAvailable,
+            "listener gone"
+        )));
     }
 }

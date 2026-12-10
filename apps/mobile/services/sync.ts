@@ -19,6 +19,12 @@ type SyncRegisterDeviceResponse = {
   device_id: string;
   server_time: string;
   sync_cursor: string;
+  /**
+   * Present only on the response that first established this device id.
+   * The service stores a digest and never repeats the plaintext, so losing it
+   * means losing the ability to push or pull for this device.
+   */
+  device_secret?: string;
 };
 
 type SyncPullResponse = {
@@ -55,6 +61,12 @@ type StoredSyncRegistration = {
   apiBaseUrl: string;
   deviceId: string;
   syncCursor: string;
+  /**
+   * Ownership proof for `deviceId`, issued once by the sync service at first
+   * registration. Every later register/push/pull for this id must present it;
+   * without it the service answers `403 device_secret_invalid`.
+   */
+  deviceSecret?: string;
 };
 
 type StoredPendingPresence = {
@@ -381,6 +393,7 @@ function parseRegisterDeviceResponse(
     device_id: requireUuidString(response, "device_id", "register"),
     server_time: requireString(response, "server_time", "register"),
     sync_cursor: requireString(response, "sync_cursor", "register"),
+    device_secret: requireOptionalString(response, "device_secret", "register"),
   };
 }
 
@@ -489,6 +502,26 @@ function requireOptionalBoolean(
   return value;
 }
 
+function requireOptionalString(
+  response: Record<string, unknown>,
+  field: string,
+  context: string,
+): string | undefined {
+  const value = response[field];
+
+  if (value === undefined || value === null) {
+    return undefined;
+  }
+
+  if (typeof value !== "string" || value.length === 0) {
+    throw new Error(
+      `invalid sync API ${context} response: ${field} must be a non-empty string when present`,
+    );
+  }
+
+  return value;
+}
+
 function requireConflicts(value: unknown, context: string): SyncConflict[] {
   if (!Array.isArray(value)) {
     throw new Error(
@@ -584,12 +617,21 @@ export async function registerDevice(): Promise<RegisteredDevice> {
   await delay(250);
 
   try {
+    // Re-registering an id the service already knows requires that id's secret.
+    // Sending it here is what keeps a fresh install from being mistaken for an
+    // attacker claiming the device; the service answers 403 when it is wrong.
+    const presentedSecret =
+      storedRegistration?.deviceId === existingDeviceId
+        ? storedRegistration.deviceSecret
+        : undefined;
+
     const response = parseRegisterDeviceResponse(
       await requestJson("/v1/devices/register", {
         body: JSON.stringify({
           ...(isUuidLike(existingDeviceId)
             ? { device_id: existingDeviceId }
             : {}),
+          ...(presentedSecret ? { device_secret: presentedSecret } : {}),
           platform: request.platform,
           app_version: Constants.expoConfig?.version ?? "0.1.0-beta.30",
           display_name: request.displayName,
@@ -604,7 +646,15 @@ export async function registerDevice(): Promise<RegisteredDevice> {
         ? { ...registeredDevice, syncCursor: storedRegistration.syncCursor }
         : registeredDevice;
 
-    await persistRegistration(apiBaseUrl, device.id, device.syncCursor ?? "0");
+    // The response carries a secret only on the registration that established
+    // the id. On a re-registration the previously stored one is still the
+    // credential, so an absent field must not clear it.
+    await persistRegistration(
+      apiBaseUrl,
+      device.id,
+      device.syncCursor ?? "0",
+      response.device_secret ?? presentedSecret,
+    );
 
     return device;
   } catch (error) {
@@ -629,10 +679,12 @@ export async function pushMobilePresenceCheckpoint(
 
   try {
     const pendingPresence = await getOrCreatePendingPresence(device);
+    const deviceSecret = await getDeviceSecretFor(device.id);
     const response = parsePushResponse(
       await requestJson("/v1/sync/push", {
         body: JSON.stringify({
           device_id: device.id,
+          ...(deviceSecret ? { device_secret: deviceSecret } : {}),
           base_cursor: device.syncCursor ?? "0",
           changes: [
             {
@@ -678,10 +730,20 @@ export async function fetchSyncPreview(
     let cursor = sinceCursor;
     let response: SyncPullResponse | undefined;
 
+    // The device secret travels in a header, never in the query string: a
+    // query string ends up in access logs, `Referer` headers and browser
+    // history, and the secret is the only proof that this client owns the
+    // device id it is reading.
+    const deviceSecret = await getDeviceSecretFor(deviceId);
+    const pullHeaders: Record<string, string> = deviceSecret
+      ? { "X-Device-Secret": deviceSecret }
+      : {};
+
     for (let page = 0; page < MAX_PULL_PAGES; page += 1) {
       response = parsePullResponse(
         await requestJson(
           `/v1/sync/pull?device_id=${encodeURIComponent(deviceId)}&since=${encodeURIComponent(cursor)}`,
+          { headers: pullHeaders },
         ),
       );
 
@@ -811,7 +873,10 @@ async function getStoredRegistration(apiBaseUrl: string) {
       typeof candidate.deviceId !== "string" ||
       !isUuidLike(candidate.deviceId) ||
       typeof candidate.syncCursor !== "string" ||
-      candidate.syncCursor.length === 0
+      candidate.syncCursor.length === 0 ||
+      (candidate.deviceSecret !== undefined &&
+        (typeof candidate.deviceSecret !== "string" ||
+          candidate.deviceSecret.length === 0))
     ) {
       return undefined;
     }
@@ -827,15 +892,26 @@ async function persistRegistration(
   apiBaseUrl: string | undefined,
   deviceId: string,
   syncCursor: string,
+  deviceSecret?: string,
 ) {
   if (!apiBaseUrl || !isUuidLike(deviceId) || syncCursor.length === 0) {
     return;
   }
 
+  // A call site that does not know the secret (the pull path only ever sees a
+  // device id) must not erase the one already on disk, so the stored value is
+  // carried forward unless an explicit secret replaces it.
+  const carriedSecret =
+    deviceSecret ??
+    (rememberedRegistration?.deviceId === deviceId
+      ? rememberedRegistration.deviceSecret
+      : undefined);
+
   const registration: StoredSyncRegistration = {
     apiBaseUrl,
     deviceId,
     syncCursor,
+    ...(carriedSecret ? { deviceSecret: carriedSecret } : {}),
   };
   rememberedRegistration = registration;
 
@@ -847,6 +923,28 @@ async function persistRegistration(
   } catch {
     // Registration remains available in memory when durable storage is unavailable.
   }
+}
+
+/**
+ * The stored secret for `deviceId`, if this install has one.
+ *
+ * Read through storage rather than the in-memory cache alone: the push and pull
+ * paths are reachable before `registerDevice` has run in a given process, and a
+ * missing secret there means the service answers 403 rather than silently
+ * letting the caller through.
+ */
+async function getDeviceSecretFor(
+  deviceId: string,
+): Promise<string | undefined> {
+  const apiBaseUrl = getApiBaseUrl();
+
+  if (!apiBaseUrl) {
+    return undefined;
+  }
+
+  const stored = await getStoredRegistration(apiBaseUrl);
+
+  return stored?.deviceId === deviceId ? stored.deviceSecret : undefined;
 }
 
 async function getOrCreatePendingPresence(

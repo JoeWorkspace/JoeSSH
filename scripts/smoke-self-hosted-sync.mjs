@@ -91,12 +91,12 @@ try {
   await assertReady(baseUrl);
   await assertUnauthorizedAdminSnapshot(baseUrl);
   await assertCorsPreflight(baseUrl);
-  const desktopDeviceId = await registerDevice(baseUrl, "Public Beta Smoke Desktop");
-  const mobileDeviceId = await registerDevice(baseUrl, "Public Beta Smoke Mobile");
-  const firstChangeId = await pushSmokeChange(baseUrl, desktopDeviceId, "0", "public-beta-smoke-primary", "server-1");
-  const secondChangeId = await pushSmokeChange(baseUrl, desktopDeviceId, "server-1", "public-beta-smoke-followup", "server-2");
-  await assertPulledChangesPaginated(baseUrl, mobileDeviceId, [firstChangeId, secondChangeId], "server-2");
-  await assertAdminSnapshot(baseUrl, [desktopDeviceId, mobileDeviceId]);
+  const desktop = await registerDevice(baseUrl, "Public Beta Smoke Desktop");
+  const mobile = await registerDevice(baseUrl, "Public Beta Smoke Mobile");
+  const firstChangeId = await pushSmokeChange(baseUrl, desktop, "0", "public-beta-smoke-primary", "server-1");
+  const secondChangeId = await pushSmokeChange(baseUrl, desktop, "server-1", "public-beta-smoke-followup", "server-2");
+  await assertPulledChangesPaginated(baseUrl, mobile, [firstChangeId, secondChangeId], "server-2");
+  await assertAdminSnapshot(baseUrl, [desktop.deviceId, mobile.deviceId]);
   await assertMetrics(baseUrl);
   console.log(`Self-hosted sync smoke passed on ${baseUrl}`);
 } finally {
@@ -233,7 +233,7 @@ async function assertCorsPreflight(url) {
   const response = await fetch(`${url}/v1/devices/register`, {
     method: "OPTIONS",
     headers: {
-      "Access-Control-Request-Headers": "authorization,content-type",
+      "Access-Control-Request-Headers": "authorization,content-type,x-device-secret",
       "Access-Control-Request-Method": "POST",
       Origin: webOrigin,
     },
@@ -269,10 +269,16 @@ async function registerDevice(url, displayName) {
   if (!body.device_id) {
     throw new Error("Device registration did not return device_id");
   }
-  return body.device_id;
+  // The service issues the ownership secret exactly once, on the registration
+  // that establishes the id. Later register/push/pull calls for this device must
+  // present it, so the smoke flow has to carry it forward.
+  if (typeof body.device_secret !== "string" || body.device_secret.length === 0) {
+    throw new Error("Device registration did not return device_secret");
+  }
+  return { deviceId: body.device_id, deviceSecret: body.device_secret };
 }
 
-async function pushSmokeChange(url, deviceId, baseCursor, entityId, expectedCursor) {
+async function pushSmokeChange(url, device, baseCursor, entityId, expectedCursor) {
   const changeId = randomUUID();
   const response = await fetch(`${url}/v1/sync/push`, {
     body: JSON.stringify({
@@ -287,7 +293,8 @@ async function pushSmokeChange(url, deviceId, baseCursor, entityId, expectedCurs
           payload: { encrypted_blob: "smoke-ciphertext" },
         },
       ],
-      device_id: deviceId,
+      device_id: device.deviceId,
+      device_secret: device.deviceSecret,
     }),
     headers: {
       Authorization: `Bearer ${syncToken}`,
@@ -306,7 +313,7 @@ async function pushSmokeChange(url, deviceId, baseCursor, entityId, expectedCurs
   return changeId;
 }
 
-async function assertPulledChangesPaginated(url, deviceId, expectedChangeIds, expectedCursor) {
+async function assertPulledChangesPaginated(url, device, expectedChangeIds, expectedCursor) {
   const seen = new Set();
   let cursor = "0";
   let finalCursor;
@@ -314,9 +321,17 @@ async function assertPulledChangesPaginated(url, deviceId, expectedChangeIds, ex
 
   for (;;) {
     pageCount += 1;
-    const response = await fetch(`${url}/v1/sync/pull?device_id=${deviceId}&since=${encodeURIComponent(cursor)}`, {
-      headers: { Authorization: `Bearer ${syncToken}` },
-    });
+    const response = await fetch(
+      `${url}/v1/sync/pull?device_id=${device.deviceId}&since=${encodeURIComponent(cursor)}`,
+      {
+        // The secret travels in a header rather than the query string so it
+        // stays out of access logs, `Referer`, and history.
+        headers: {
+          Authorization: `Bearer ${syncToken}`,
+          "X-Device-Secret": device.deviceSecret,
+        },
+      },
+    );
 
     if (!response.ok) {
       throw new Error(`Expected sync pull to succeed, got ${response.status}: ${await response.text()}`);

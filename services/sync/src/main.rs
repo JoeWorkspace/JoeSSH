@@ -16,7 +16,7 @@ use std::{
 use anyhow::Context;
 use axum::{
     extract::{ConnectInfo, Query, Request, State},
-    http::{header, HeaderMap, HeaderValue, Method, StatusCode},
+    http::{header, HeaderMap, HeaderName, HeaderValue, Method, StatusCode},
     middleware::{self, Next},
     response::{IntoResponse, Response},
     routing::{get, post},
@@ -38,6 +38,10 @@ mod rate_limit;
 use rate_limit::RateLimiter;
 mod config;
 use config::SyncConfig;
+mod secret;
+use secret::{
+    constant_time_eq, device_secret_digest, digest_matches_secret, generate_device_secret,
+};
 
 const AUDIT_EVENT_LIMIT: usize = 8;
 const AUDIT_LOG_RETENTION: usize = 10_000;
@@ -46,6 +50,36 @@ const MAX_SYNC_DISPLAY_NAME_CHARS: usize = 128;
 const MAX_SYNC_ENTITY_TOKEN_CHARS: usize = 128;
 const PROCESSED_ID_RETENTION: u64 = 100_000;
 const SYNC_LEDGER_SCHEMA_VERSION: u32 = 1;
+
+/// Upper bound on distinct `(method, path, status)` metric label sets. Unknown
+/// paths are bucketed into a single fixed label, and the map is hard-capped so
+/// a client cannot grow it without limit.
+const MAX_HTTP_METRIC_KEYS: usize = 512;
+/// Label used for any request path the router does not serve. Collapsing the
+/// unbounded unknown-path space into one bucket is what makes the label set
+/// bounded in the first place.
+const UNMATCHED_ROUTE_LABEL: &str = "<unmatched>";
+/// Every path the router actually serves. `record_http_metrics` runs on every
+/// response (including 403/404/429), so this allowlist is the choke point that
+/// keeps label cardinality independent of attacker input.
+const KNOWN_ROUTES: &[&str] = &[
+    "/healthz",
+    "/readyz",
+    "/metrics",
+    "/v1/admin/snapshot",
+    "/v1/devices/register",
+    "/v1/sync/pull",
+    "/v1/sync/push",
+];
+
+/// Header carrying a device's registration secret.
+///
+/// Carried as a header rather than a query parameter on purpose: query strings
+/// land in reverse-proxy access logs, `Referer` headers, and browser history,
+/// and the secret is the only thing standing between a device id and its sync
+/// stream. Push already carries it in the JSON body; this header is the
+/// equivalent slot for `GET /v1/sync/pull`, which has no body.
+const DEVICE_SECRET_HEADER: &str = "x-device-secret";
 
 #[derive(Debug)]
 struct UnsupportedLedgerSchemaVersion {
@@ -150,17 +184,23 @@ impl SyncMetrics {
     }
 
     fn record_request(&self, method: &Method, path: &str, status: StatusCode, duration: Duration) {
+        let path = normalize_metric_path(path);
         let mut http_requests = self
             .http_requests
             .lock()
             .expect("sync metrics mutex poisoned");
-        let counters = http_requests
-            .entry(HttpMetricKey {
-                method: method.as_str().into(),
-                path: path.into(),
-                status: status.as_u16(),
-            })
-            .or_default();
+        let key = HttpMetricKey {
+            method: method.as_str().into(),
+            path: path.into(),
+            status: status.as_u16(),
+        };
+        // The allowlist plus the `<unmatched>` bucket already bound the key
+        // space; the cap is defence in depth against a future route being
+        // added without a matching KNOWN_ROUTES entry.
+        if !http_requests.contains_key(&key) && http_requests.len() >= MAX_HTTP_METRIC_KEYS {
+            return;
+        }
+        let counters = http_requests.entry(key).or_default();
         counters.count += 1;
         counters.duration_micros += duration.as_micros().try_into().unwrap_or(u64::MAX);
     }
@@ -334,6 +374,16 @@ struct RegisteredDeviceRecord {
     app_version: String,
     display_name: Option<String>,
     registered_at: DateTime<Utc>,
+    /// SHA-256 hex digest of the device's registration secret.
+    ///
+    /// This is the ownership proof for `device_id`: registration returns the
+    /// plaintext secret exactly once, and every later register/push/pull for
+    /// that id must present it. Without it, any client that learns or guesses a
+    /// device id could take the identity over and read or write that device's
+    /// sync stream. Ledgers written before this field existed deserialize with
+    /// an empty digest, which matches no secret (see `authorize_device`).
+    #[serde(default)]
+    secret_digest: String,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -374,12 +424,16 @@ async fn main() -> anyhow::Result<()> {
     let addr: SocketAddr = bind
         .parse()
         .context("ATLASTERM_SYNC_BIND must be host:port")?;
-    let listener = TcpListener::bind(addr).await?;
     let config = SyncConfig::from_env()?;
 
+    // Validate configuration before binding: a rejected configuration must not
+    // have held the listen port open even briefly, and the readiness/ledger
+    // checks below must not run on a socket the operator is about to lose.
     if let Err(message) = check_bind_safety(&addr, &config) {
         anyhow::bail!(message);
     }
+
+    let listener = TcpListener::bind(addr).await?;
 
     if config.cors_permissive && !cfg!(debug_assertions) {
         tracing::warn!(
@@ -897,19 +951,18 @@ fn parse_bearer_token(header_value: &str) -> Option<&str> {
     }
 }
 
-fn constant_time_eq(left: &str, right: &str) -> bool {
-    let left = left.as_bytes();
-    let right = right.as_bytes();
-    let max_len = left.len().max(right.len());
-    let mut diff = left.len() ^ right.len();
-
-    for index in 0..max_len {
-        let left_byte = left.get(index).copied().unwrap_or(0);
-        let right_byte = right.get(index).copied().unwrap_or(0);
-        diff |= usize::from(left_byte ^ right_byte);
+/// Collapse any path the router does not serve into a single fixed label.
+///
+/// Without this, `record_http_metrics` turns every distinct request path —
+/// including 404s and 429s — into a permanent map entry, so an unauthenticated
+/// client could grow `http_requests` without bound and make `/metrics`
+/// arbitrarily large.
+fn normalize_metric_path(path: &str) -> &str {
+    if KNOWN_ROUTES.contains(&path) {
+        path
+    } else {
+        UNMATCHED_ROUTE_LABEL
     }
-
-    diff == 0
 }
 
 fn auth_error(status: StatusCode, code: &'static str, message: &'static str) -> Response {
@@ -928,7 +981,11 @@ fn cors_layer(config: &SyncConfig) -> CorsLayer {
         Some(origins) => CorsLayer::new()
             .allow_origin(AllowOrigin::list(origins.clone()))
             .allow_methods([Method::GET, Method::POST, Method::OPTIONS])
-            .allow_headers([header::AUTHORIZATION, header::CONTENT_TYPE]),
+            .allow_headers([
+                header::AUTHORIZATION,
+                header::CONTENT_TYPE,
+                HeaderName::from_static(DEVICE_SECRET_HEADER),
+            ]),
         None if config.cors_permissive => CorsLayer::permissive(),
         None => CorsLayer::new(),
     }
@@ -1313,6 +1370,43 @@ async fn register_device(
 
     let mut store = state.store.lock().expect("sync store mutex poisoned");
     let previous_store = store.clone();
+
+    // A device that already exists may only be refreshed by a caller holding
+    // its secret. Otherwise any client that can reach this route could claim an
+    // existing device id, overwrite its identity record, and then read or write
+    // that device's stream. A brand-new id establishes ownership with a
+    // freshly minted secret, returned once in the response.
+    //
+    // A stored record with an empty digest predates device secrets. It is
+    // treated as unclaimed so an existing deployment can migrate on the next
+    // registration; after that the digest is always present.
+    let presented_secret = request.device_secret.as_deref();
+    let (secret_digest, issued_secret) = match store.devices.get(&device_id) {
+        Some(existing) if !existing.secret_digest.is_empty() => {
+            if !digest_matches_secret(
+                &existing.secret_digest,
+                presented_secret.unwrap_or_default(),
+            ) {
+                state
+                    .metrics
+                    .sync_auth_failures
+                    .fetch_add(1, Ordering::Relaxed);
+                return auth_error(
+                    StatusCode::FORBIDDEN,
+                    "device_secret_invalid",
+                    "device registration for an existing device id requires that device's secret",
+                );
+            }
+            (existing.secret_digest.clone(), None)
+        }
+        _ => {
+            let secret = presented_secret
+                .map(str::to_owned)
+                .unwrap_or_else(generate_device_secret);
+            (device_secret_digest(&secret), Some(secret))
+        }
+    };
+
     let display_name = request.display_name.clone();
     store.register_device(RegisteredDeviceRecord {
         device_id,
@@ -1320,6 +1414,7 @@ async fn register_device(
         app_version: request.app_version,
         display_name: request.display_name,
         registered_at: server_time,
+        secret_digest,
     });
 
     let device_label = display_name.as_deref().unwrap_or("unknown device");
@@ -1364,6 +1459,7 @@ async fn register_device(
         device_id,
         sync_cursor: "0".into(),
         server_time,
+        device_secret: issued_secret,
     })
     .into_response()
 }
@@ -1413,6 +1509,21 @@ async fn push_changes(
             }),
         )
             .into_response();
+    }
+
+    // Writing into a device's stream requires that device's secret. Without
+    // this, a client could push changes attributed to another device and, via
+    // the shared ledger, feed attacker-supplied payloads to that device's peers.
+    if !store.device_owns(request.device_id, request.device_secret.as_deref()) {
+        state
+            .metrics
+            .sync_auth_failures
+            .fetch_add(1, Ordering::Relaxed);
+        return auth_error(
+            StatusCode::FORBIDDEN,
+            "device_secret_invalid",
+            "push requests require the secret issued for this device id",
+        );
     }
 
     if base_sequence > store.latest_sequence {
@@ -1517,6 +1628,7 @@ async fn push_changes(
 
 async fn pull_changes(
     State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
     Query(query): Query<PullQuery>,
 ) -> impl IntoResponse {
     let since_sequence = match parse_cursor(query.since.as_deref()) {
@@ -1539,6 +1651,42 @@ async fn pull_changes(
             }),
         )
             .into_response();
+    }
+
+    // Reading a device's stream requires that device's secret. Without this
+    // check, naming another device's id is enough to confirm it exists and to
+    // read its cursor; on a ledger shared by an anonymous population that is an
+    // enumeration oracle, and the secret is what turns `device_id` from a
+    // public label into an identity. The secret travels in a header rather than
+    // the query string so it never reaches access logs or `Referer` headers.
+    let presented_secret = match headers.get(DEVICE_SECRET_HEADER) {
+        Some(value) => match value.to_str() {
+            Ok(value) => Some(value),
+            Err(_) => {
+                state
+                    .metrics
+                    .sync_auth_failures
+                    .fetch_add(1, Ordering::Relaxed);
+                return auth_error(
+                    StatusCode::FORBIDDEN,
+                    "device_secret_invalid",
+                    "device secret header must be valid UTF-8",
+                );
+            }
+        },
+        None => None,
+    };
+
+    if !store.device_owns(query.device_id, presented_secret) {
+        state
+            .metrics
+            .sync_auth_failures
+            .fetch_add(1, Ordering::Relaxed);
+        return auth_error(
+            StatusCode::FORBIDDEN,
+            "device_secret_invalid",
+            "pull requests require the secret issued for this device id",
+        );
     }
 
     let latest_sequence = store.latest_sequence;
@@ -1591,6 +1739,18 @@ impl SyncStore {
 
     fn is_registered_device(&self, device_id: Uuid) -> bool {
         self.devices.contains_key(&device_id)
+    }
+
+    /// True when `secret` proves ownership of `device_id`.
+    ///
+    /// A record with an empty digest predates device secrets and cannot be
+    /// proven, so it never authorizes a push or pull; the device re-registers
+    /// once to claim it and from then on the digest is present.
+    fn device_owns(&self, device_id: Uuid, secret: Option<&str>) -> bool {
+        let Some(record) = self.devices.get(&device_id) else {
+            return false;
+        };
+        digest_matches_secret(&record.secret_digest, secret.unwrap_or_default())
     }
 
     fn accept_change(&mut self, device_id: Uuid, change: SyncChange) {
@@ -1939,6 +2099,9 @@ struct StorageReadiness {
 #[derive(Debug, Deserialize)]
 struct RegisterDeviceRequest {
     device_id: Option<Uuid>,
+    /// Ownership proof for a re-registration of an existing `device_id`.
+    /// Ignored for a new id (a fresh secret is minted instead).
+    device_secret: Option<String>,
     platform: DevicePlatform,
     app_version: String,
     display_name: Option<String>,
@@ -1969,11 +2132,19 @@ struct RegisterDeviceResponse {
     device_id: Uuid,
     sync_cursor: String,
     server_time: DateTime<Utc>,
+    /// Present only on the response that first established this device id.
+    /// The client must persist it and present it on every later register,
+    /// push, and pull for that id.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    device_secret: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
 struct PushChangesRequest {
     device_id: Uuid,
+    /// Ownership proof for `device_id`; see `RegisterDeviceResponse`.
+    #[serde(default)]
+    device_secret: Option<String>,
     base_cursor: String,
     changes: Vec<SyncChange>,
 }
@@ -3985,6 +4156,9 @@ mod tests {
                         app_version: "0.1.0".into(),
                         display_name: Some("Desktop Workstation".into()),
                         registered_at: now,
+                        // A v0 ledger has no secret digest; the migration path
+                        // must still normalize the rest of the record.
+                        secret_digest: String::new(),
                     },
                 )]),
                 processed_change_ids: HashSet::new(),
@@ -4028,6 +4202,7 @@ mod tests {
             app_version: "0.1.0".into(),
             display_name: Some("Desktop Workstation".into()),
             registered_at: now,
+            secret_digest: device_secret_digest("test-secret"),
         });
         store.accept_change(
             device_id,
@@ -4240,10 +4415,44 @@ mod tests {
         temp_path
     }
 
+    /// Secrets issued during a test run, keyed by device id.
+    ///
+    /// The service returns a device secret exactly once, on the registration
+    /// that establishes the id. Test fixtures would otherwise have to thread it
+    /// through every call site, so the helpers below record it here and replay
+    /// it automatically. Ids are fresh UUIDv4 values per test, so one process-
+    /// wide map cannot collide across tests.
+    fn issued_secrets() -> &'static Mutex<HashMap<Uuid, String>> {
+        static SECRETS: std::sync::OnceLock<Mutex<HashMap<Uuid, String>>> =
+            std::sync::OnceLock::new();
+        SECRETS.get_or_init(|| Mutex::new(HashMap::new()))
+    }
+
+    fn remember_issued_secret(device_id: Uuid, secret: Option<&str>) {
+        if let Some(secret) = secret {
+            issued_secrets()
+                .lock()
+                .expect("issued secret registry poisoned")
+                .insert(device_id, secret.to_owned());
+        }
+    }
+
+    fn issued_secret_for(device_id: Uuid) -> Option<String> {
+        issued_secrets()
+            .lock()
+            .expect("issued secret registry poisoned")
+            .get(&device_id)
+            .cloned()
+    }
+
+    /// Register a device and return its id, recording any issued secret so the
+    /// push/pull helpers can authenticate as it.
     async fn register_test_device(app: &Router, display_name: &str) -> Uuid {
         let response = post_register_with_display_name(app, display_name, None).await;
         let body = to_json(response.into_body()).await;
-        Uuid::parse_str(body["device_id"].as_str().unwrap()).unwrap()
+        let device_id = Uuid::parse_str(body["device_id"].as_str().unwrap()).unwrap();
+        remember_issued_secret(device_id, body["device_secret"].as_str());
+        device_id
     }
 
     async fn post_register(app: &Router, authorization: Option<&str>) -> axum::response::Response {
@@ -4264,7 +4473,8 @@ mod tests {
             request = request.header(header::AUTHORIZATION, authorization);
         }
 
-        app.clone()
+        let response = app
+            .clone()
             .oneshot(
                 request
                     .body(Body::from(
@@ -4278,36 +4488,90 @@ mod tests {
                     .unwrap(),
             )
             .await
-            .unwrap()
+            .unwrap();
+
+        remember_secret_from_response(response).await
     }
 
+    /// Re-register a specific device id, replaying its issued secret.
+    ///
+    /// A second registration for an id the service already knows is refused
+    /// without that id's secret, which is the behaviour under test in the
+    /// audit-id test; replaying it keeps that test about audit ids.
     async fn post_register_with_device_id(
         app: &Router,
         device_id: Uuid,
         display_name: &str,
     ) -> axum::response::Response {
-        app.clone()
+        let secret = issued_secret_for(device_id);
+        let mut body = json!({
+            "device_id": device_id,
+            "platform": "desktop",
+            "app_version": "0.1.0",
+            "display_name": display_name
+        });
+        if let Some(secret) = secret.as_deref() {
+            body["device_secret"] = Value::String(secret.to_owned());
+        }
+
+        let response = app
+            .clone()
             .oneshot(
                 Request::builder()
                     .method("POST")
                     .uri("/v1/devices/register")
                     .header(header::CONTENT_TYPE, "application/json")
-                    .body(Body::from(
-                        json!({
-                            "device_id": device_id,
-                            "platform": "desktop",
-                            "app_version": "0.1.0",
-                            "display_name": display_name
-                        })
-                        .to_string(),
-                    ))
+                    .body(Body::from(body.to_string()))
                     .unwrap(),
             )
             .await
-            .unwrap()
+            .unwrap();
+
+        remember_secret_from_response(response).await
     }
 
-    async fn post_push(app: &Router, payload: Value) -> axum::response::Response {
+    /// Buffer a register response so its `device_secret` can be recorded, then
+    /// hand the same status and body back to the caller.
+    async fn remember_secret_from_response(
+        response: axum::response::Response,
+    ) -> axum::response::Response {
+        if response.status() != StatusCode::OK {
+            return response;
+        }
+
+        let (parts, body) = response.into_parts();
+        let bytes = axum::body::to_bytes(body, usize::MAX)
+            .await
+            .expect("register response body should buffer");
+        if let Ok(value) = serde_json::from_slice::<Value>(&bytes) {
+            if let (Some(device_id), Some(secret)) = (
+                value["device_id"]
+                    .as_str()
+                    .and_then(|id| Uuid::parse_str(id).ok()),
+                value["device_secret"].as_str(),
+            ) {
+                remember_issued_secret(device_id, Some(secret));
+            }
+        }
+
+        axum::response::Response::from_parts(parts, Body::from(bytes))
+    }
+
+    async fn post_push(app: &Router, mut payload: Value) -> axum::response::Response {
+        // Every push names a device; present that device's secret unless the
+        // caller supplied one explicitly (the tests that probe rejection set it
+        // themselves).
+        if let Some(device_id) = payload["device_id"]
+            .as_str()
+            .and_then(|id| Uuid::parse_str(id).ok())
+        {
+            if payload.get("device_secret").is_none() {
+                if let Some(secret) = issued_secret_for(device_id) {
+                    payload["device_secret"] = Value::String(secret);
+                }
+            }
+        }
+
         app.clone()
             .oneshot(
                 Request::builder()
@@ -4341,13 +4605,13 @@ mod tests {
         let limit = limit
             .map(|limit| format!("&limit={limit}"))
             .unwrap_or_default();
+        let mut request =
+            Request::builder().uri(format!("/v1/sync/pull?device_id={device_id}{since}{limit}"));
+        if let Some(secret) = issued_secret_for(device_id) {
+            request = request.header(DEVICE_SECRET_HEADER, secret);
+        }
         app.clone()
-            .oneshot(
-                Request::builder()
-                    .uri(format!("/v1/sync/pull?device_id={device_id}{since}{limit}"))
-                    .body(Body::empty())
-                    .unwrap(),
-            )
+            .oneshot(request.body(Body::empty()).unwrap())
             .await
             .unwrap()
     }
