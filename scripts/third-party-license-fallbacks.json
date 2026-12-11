@@ -97,6 +97,15 @@
     },
     {
       "ecosystem": "cargo",
+      "name": "gloo-timers",
+      "version": "0.4.1",
+      "declaredLicense": "MIT OR Apache-2.0",
+      "selectedLicense": "MIT",
+      "checksum": "a4460540da666acdb5722b2a62ac47d18f627fcfc0c728d04dc7226b3f6d40a7",
+      "review": "Exact Cargo.lock package reviewed because its crates.io archive contains no LICENSE/COPYING file; use only the pinned official SPDX body and retain any archive NOTICE/COPYRIGHT evidence."
+    },
+    {
+      "ecosystem": "cargo",
       "name": "jni-sys-macros",
       "version": "0.4.1",
       "declaredLicense": "MIT OR Apache-2.0",
