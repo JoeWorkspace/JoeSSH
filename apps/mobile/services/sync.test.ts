@@ -316,7 +316,8 @@ describe('mobile sync service', () => {
 
   it('rotates the install id when the service already owns it without a recoverable secret', async () => {
     process.env.EXPO_PUBLIC_ATLASTERM_SYNC_URL = 'http://127.0.0.1:4100';
-    storageMocks.values.set(MOBILE_SYNC_INSTALL_ID_STORAGE_KEY, '1b9d5c4a-b2d8-4d38-9fb9-59ae1ce0e8ef');
+    const claimedInstallId = '1b9d5c4a-b2d8-4d38-9fb9-59ae1ce0e8ef';
+    storageMocks.values.set(MOBILE_SYNC_INSTALL_ID_STORAGE_KEY, claimedInstallId);
     vi.mocked(fetch)
       .mockResolvedValueOnce(
         jsonResponse(
@@ -345,10 +346,10 @@ describe('mobile sync service', () => {
     // old one is unreachable from this install forever.
     const firstBody = JSON.parse(String(vi.mocked(fetch).mock.calls[0][1]?.body));
     const secondBody = JSON.parse(String(vi.mocked(fetch).mock.calls[1][1]?.body));
-    expect(firstBody.device_id).toBe('1b9d5c4a-b2d8-4d38-9fb9-59ae1ce0e8ef');
+    expect(firstBody.device_id).toBe(claimedInstallId);
     expect(firstBody.device_secret).toBeUndefined();
     expect(secondBody.device_id).toMatch(UUID_PATTERN);
-    expect(secondBody.device_id).not.toBe('1b9d5c4a-b2d8-4d38-9fb9-59ae1ce0e8ef');
+    expect(secondBody.device_id).not.toBe(claimedInstallId);
 
     expect(device).toMatchObject({
       id: '26a2c7df-c3b8-4f0b-814a-1628f3da5a1d',
@@ -365,7 +366,8 @@ describe('mobile sync service', () => {
 
   it('does not rotate the install id when the sync auth token is rejected', async () => {
     process.env.EXPO_PUBLIC_ATLASTERM_SYNC_URL = 'http://127.0.0.1:4100';
-    storageMocks.values.set(MOBILE_SYNC_INSTALL_ID_STORAGE_KEY, '1b9d5c4a-b2d8-4d38-9fb9-59ae1ce0e8ef');
+    const claimedInstallId = '1b9d5c4a-b2d8-4d38-9fb9-59ae1ce0e8ef';
+    storageMocks.values.set(MOBILE_SYNC_INSTALL_ID_STORAGE_KEY, claimedInstallId);
     vi.mocked(fetch).mockResolvedValue(
       jsonResponse({ code: 'invalid_sync_token', message: 'sync token rejected' }, 403),
     );
@@ -378,7 +380,7 @@ describe('mobile sync service', () => {
     // A misconfigured token is not a lost credential: the identity stays put and
     // only one request is made, so fixing the token recovers the same device.
     expect(fetch).toHaveBeenCalledTimes(1);
-    expect(storageMocks.values.get(MOBILE_SYNC_INSTALL_ID_STORAGE_KEY)).toBe('1b9d5c4a-b2d8-4d38-9fb9-59ae1ce0e8ef');
+    expect(storageMocks.values.get(MOBILE_SYNC_INSTALL_ID_STORAGE_KEY)).toBe(claimedInstallId);
     expect(storageMocks.values.has(MOBILE_SYNC_REGISTRATION_STORAGE_KEY)).toBe(false);
   });
 
