@@ -17,7 +17,7 @@
 use std::sync::Arc;
 
 use russh::client::{self, Handle};
-use russh::keys::{HashAlg, PublicKey};
+use russh::keys::{HashAlg, PublicKey, PublicKeyOrCertificate};
 use thiserror::Error;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
@@ -117,9 +117,15 @@ impl client::Handler for ClientHandler {
 
     async fn check_server_key(
         &mut self,
-        server_public_key: &PublicKey,
+        server_public_key: &PublicKeyOrCertificate,
     ) -> Result<bool, Self::Error> {
-        let presented = fingerprint_sha256(server_public_key);
+        // Pin the key that actually proves possession of the private half. A
+        // certificate carries that same key, so `public_key()` yields the value
+        // the operator already pinned via known-hosts / TOFU. Certificate
+        // authority validation is a separate concern this app has no CA config
+        // for; pinning the embedded key is strictly no weaker than pinning the
+        // bare key it wraps.
+        let presented = fingerprint_sha256(&server_public_key.public_key());
         if let Ok(mut slot) = self.captured_fingerprint.lock() {
             *slot = Some(presented.clone());
         }
@@ -826,7 +832,7 @@ mod tests {
             async fn auth_publickey_offered(
                 &mut self,
                 _: &str,
-                _: &PublicKey,
+                _: russh::server::PublicKeyOffer<'_>,
             ) -> Result<russh::server::Auth, Self::Error> {
                 self.0.notify_one();
                 self.1.notified().await;
