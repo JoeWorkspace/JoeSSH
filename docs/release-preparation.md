@@ -95,11 +95,18 @@ CI 的 Ubuntu lint job 会从 Gitleaks 官方 `v8.30.1` release 下载
 泄露处理并轮换；历史改写会影响所有协作者和标签，必须另行评审，不能由扫描
 脚本自动执行。
 
-仓库仅忽略 9 个已人工复核的历史测试/演示 fixture，以及 2 个与官方归档逐字节
+仓库仅忽略 18 个已人工复核的历史测试/演示 fixture，以及 2 个与官方归档逐字节
 核对的 node-forge 上游源码/文档误报（见 [backport 记录](node-forge-backport.md)），并以
 `commit:file:rule:line` 精确 fingerprint 绑定在 `.gitleaksignore`。检查脚本会
 拒绝任何额外 fingerprint，也会拒绝在 `.gitleaks.toml` 添加规则级 allowlist；
 因此未来提交中即使出现相同形态的值，也必须重新报警和评审。
+
+后 9 条来自 `origin/archive/nas-20261115-fa4adecc76/...` 归档快照分支：6 处
+`curl-auth-user` 是 `atlas:hunter2` 这类 redact 测试语料，3 处 `generic-api-key`
+是 `db-replica-03` 这类主机名字面量。它们既不在 `main` 的可达历史里，也不在
+当前工作树里，命中纯粹因为 CI 以 `--log-opts=--all` 扫描全部 ref。归档快照
+按设计逐字节保留，不做历史改写；这些 fingerprint 由 SHA-256 钉在 CI 与
+`scripts/check-git-history-secrets.mjs` 中，新增任何一条都必须同步更新四处钉值。
 
 ## 2. 远端 GitHub 控制
 

@@ -11,7 +11,7 @@ const EXPECTED_GITLEAKS_ASSET_URL =
 const EXPECTED_GITLEAKS_CONFIG_SHA256 =
   "17692ae221e51b1fe8fa4cd7862e02258d23a8873fc75ebd12251a0372fa2dfe";
 const EXPECTED_GITLEAKS_IGNORE_SHA256 =
-  "69553a897cbe0a4b20a17df5f944dbb1e73398836270be345a5d4ecf88a36377";
+  "b9236a29be1832e8e3e90ccb941419f11f6afe9a4ae0c036b741bf8a0e3dd2db";
 
 const options = parseArgs(process.argv.slice(2));
 const root = resolve(options.root ?? resolve(import.meta.dirname, ".."));
@@ -182,6 +182,15 @@ function assertReviewedConfiguration(reviewedConfigPath, reviewedIgnorePath) {
     "5e5f1eded2d1f1959193d2d76c4136fd14a81063:services/sync/src/config.rs:generic-api-key:351",
     "27ba8c3e6bd08361267b3765a4cc439e98174622:vendor/node-forge-1.4.0/lib/pkcs12.js:generic-api-key:1078",
     "27ba8c3e6bd08361267b3765a4cc439e98174622:vendor/node-forge-1.4.0/README.md:generic-api-key:877",
+    "091559a1095e80cd31fdb7e997dad4974af11c8c:apps/desktop/src/safety.test.ts:curl-auth-user:292",
+    "091559a1095e80cd31fdb7e997dad4974af11c8c:apps/desktop/src/safety.test.ts:curl-auth-user:293",
+    "091559a1095e80cd31fdb7e997dad4974af11c8c:apps/desktop/src/safety.test.ts:curl-auth-user:309",
+    "091559a1095e80cd31fdb7e997dad4974af11c8c:apps/desktop/src/safety.test.ts:curl-auth-user:310",
+    "091559a1095e80cd31fdb7e997dad4974af11c8c:crates/core/tests/core_tests.rs:curl-auth-user:258",
+    "091559a1095e80cd31fdb7e997dad4974af11c8c:crates/core/tests/core_tests.rs:curl-auth-user:259",
+    "8f02d1a2b239e18f95fbc8c2ba6d5b6bf97548ad:apps/desktop/src/main.tsx:generic-api-key:151",
+    "f81d82d4009d702820ea6c1c77949b63a415961d:apps/desktop/src/main.tsx:generic-api-key:215",
+    "49cca7a496f6a6c4134ff363c1171ffcf651393d:apps/desktop/src/main.tsx:generic-api-key:215",
   ];
   if (
     actualFingerprints.length !== expectedFingerprints.length ||
@@ -190,7 +199,7 @@ function assertReviewedConfiguration(reviewedConfigPath, reviewedIgnorePath) {
     )
   ) {
     console.error(
-      "The Gitleaks ignore file must contain only the eleven reviewed historical fixture and upstream false-positive fingerprints.",
+      "The Gitleaks ignore file must contain only the twenty reviewed historical fixture and upstream false-positive fingerprints.",
     );
     process.exit(1);
   }
