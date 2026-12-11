@@ -10,7 +10,7 @@ const os = require("node:os");
 const { spawnSync } = require("node:child_process");
 const Module = require("node:module");
 const root = path.resolve(__dirname, "..");
-const expectedVendor = path.join(root, "vendor/node-forge-1.4.2");
+const expectedVendor = path.join(root, "vendor/node-forge-1.4.4");
 const expectedEntry = fs.realpathSync(
   path.join(expectedVendor, "lib/index.js"),
 );
@@ -505,7 +505,7 @@ test("Node-only distributable excludes every old browser bundle", () => {
     fs.readFileSync(path.join(dir, "package.json"), "utf8"),
   );
   assert.equal(pkg.name, "node-forge");
-  assert.equal(pkg.version, "1.4.2");
+  assert.equal(pkg.version, "1.4.4");
   assert(!fs.existsSync(path.join(dir, "dist")));
   assert(!fs.existsSync(path.join(dir, "flash")));
   assert.deepEqual(pkg.exports["."], { node: "./lib/index.js" });
@@ -521,7 +521,7 @@ test("Node-only distributable excludes every old browser bundle", () => {
   });
 });
 
-// These fixtures are synthetic and exercise upstream 1.4.1/1.4.2 hardening.
+// These fixtures are synthetic and exercise upstream 1.4.2/1.4.4 hardening.
 test("PEM string and Buffer inputs decode equivalently", () => {
   const stringParts = forge.pem.decode(key.privatePem);
   const bufferParts = forge.pem.decode(Buffer.from(key.privatePem));

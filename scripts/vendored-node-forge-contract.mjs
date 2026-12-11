@@ -13,27 +13,22 @@ export function assertVerifiedNodeForge(record) {
 // cryptographic regression review. Editable package metadata is not authority.
 export const NODE_FORGE_REGISTRATION = deepFreeze({
   "name": "node-forge",
-  "version": "1.4.2",
-  "path": "vendor/node-forge-1.4.2",
-  "dependencySpec": "file:vendor/node-forge-1.4.2",
-  "metadataSha256": "af047ece8378dda66c06cbeff73736639641c4f0dbcb6cf9aa579efa90c4bcc4",
-  "archive": "https://registry.npmjs.org/node-forge/-/node-forge-1.4.2.tgz",
-  "integrity": "sha512-rRtAR5XLJ8gCKd9du4qrKAsgCG1ObGP4gLeNJMa4vYSeq4bmBMOJk5IHkrviBV0q7uoAJlVd8HEQYQSVUb4FGQ==",
-  "shasum": "9988b154241e3b401a969a76cfb7aca7ddb5e70b",
-  "archiveSha256": "2a1307974013e802032149b472fca74d492572251b51b995f5f09d19725c5e10",
+  "version": "1.4.4",
+  "path": "vendor/node-forge-1.4.4",
+  "dependencySpec": "file:vendor/node-forge-1.4.4",
+  "metadataSha256": "3a0a9269dacd6adbb2ed6f00c162d41b60ffc29b2720386dcf7694e4693448b9",
+  "archive": "https://registry.npmjs.org/node-forge/-/node-forge-1.4.4.tgz",
+  "integrity": "sha512-T6VRRpF3+czIGcXW/LOeoD7Ej28d8CF1UMEAbJyJRUtYMvyXAgxUPW2kbUibumvV9LiUQAznJOFyeYclzSJMMg==",
+  "shasum": "4f4c87f12432a21acc61fff9a0a00803e19d46da",
+  "archiveSha256": "937c17038c0a56146b282bbd8e0790579f454718b27251ce34ba0832b6bec273",
   "repository": "https://github.com/digitalbazaar/forge",
-  "gitCommit": "7928054627d93ab8c0216b756246e8ca8d62a93e",
+  "gitCommit": "7437e75874da8b4cffaf19ab0345696b7b2b1f31",
   "license": "(BSD-3-Clause OR GPL-2.0)",
   "licenseSha256": "f63ff0e4e239244aa79280da2dd4811a0469e5e201caf5cbc0d97c3a1dff8e82",
   "sourceAdjustments": {
-    "lib/pkcs12.js": {
-      "originalSha256": "4e471bf3e717d940a07b34d5716d988cfa01b143c38c3fc1f8b597cb83d29742",
-      "sha256": "71602edc791742fc947f9cc3725bb08b18c6cbc681b8953b491dae851a4fe5a2",
-      "reason": "Reviewed behavior-neutral false-positive adjustment."
-    },
     "README.md": {
-      "originalSha256": "548e7cd9b92703b46bd34a6c73c1be5df9901a2012a029f87e073b776e53314c",
-      "sha256": "c1d731151a68b66e9ae78aaebde2cf85eec0994ea47c0bf36cff9337c381c390",
+      "originalSha256": "0a3c97eda62bfb0e9afa006523ab9843278cebf7585e32a41788f6b8528effa6",
+      "sha256": "926f2b3d99c715038ff9f8dca53ab07f1d0ab28492fdd190eefb5992d2c4d44c",
       "reason": "Remove the previously reviewed duplicate password-derived seed example."
     }
   },

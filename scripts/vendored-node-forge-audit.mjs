@@ -18,7 +18,7 @@ export function nodeForgeRegistryAuditInputs(verified) {
       version: pinned.version, resolved: pinned.archive, integrity: pinned.integrity, license: pinned.license,
     } } } };
 }
-// A fresh audit of the original official 1.4.2 identity must have no findings.
+// A fresh audit of the original official 1.4.4 identity must have no findings.
 // A newly published advisory immediately blocks; there is no exception.
 export function assessNodeForgeRegistryAudit(report, verified) {
   assertVerified(verified);

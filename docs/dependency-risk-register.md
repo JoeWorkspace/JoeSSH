@@ -148,6 +148,27 @@ recognizing the shared Expo parent. Raw reports still contain five high paths
 for these two repaired defects. Retain the failed CI and original reports;
 fresh protected CI and candidate qualification remain required for release.
 
+### node-forge 1.4.4 supersedes the 1.4.2 distribution
+
+The installed Expo toolchain now uses the verified, Node-only distribution of
+upstream `node-forge 1.4.4`. The 1.4.2 pin was retired, not exempted: five
+advisories published against `<=1.4.2` (and one against `<=1.4.3`) make the
+"a fresh audit of the original identity must contain zero findings" contract
+unsatisfiable at that version. The contract is unchanged; the pin moved.
+
+| Advisory | Severity | Affected range |
+| --- | --- | --- |
+| GHSA-6889-vf6x-f3g5 | low | `<=1.4.2` |
+| GHSA-w4xr-hqv8-ch44 | moderate | `<=1.4.2` |
+| GHSA-j8rw-jp99-435v | moderate | `<=1.4.2` |
+| GHSA-6cv4-p8m7-4r25 | moderate | `>=0.1.2 <=1.4.2` |
+| GHSA-w73w-hhm4-q25p | low | `<=1.4.3` |
+
+A fresh `npm audit` of the official 1.4.4 registry identity returns
+`vulnerabilities: {}` and all-zero metadata counters. No advisory recognition,
+severity exception, or finding exemption was added; the gate still blocks on
+any finding, including low.
+
 ### October 28: node-forge upstream update
 
 The installed Expo toolchain now uses the verified, Node-only distribution of

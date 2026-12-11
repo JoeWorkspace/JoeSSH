@@ -13,9 +13,9 @@ const clean = { auditReportVersion: 2, vulnerabilities: {}, metadata: {
   vulnerabilities: { info: 0, low: 0, moderate: 0, high: 0, critical: 0, total: 0 },
   dependencies: { prod: 2, dev: 0, optional: 0, peer: 0, peerOptional: 0, total: 1 },
 } };
-test("original official 1.4.2 identity must be audited clean", () => {
+test("original official 1.4.4 identity must be audited clean", () => {
   const inputs = nodeForgeRegistryAuditInputs(verified);
-  assert.equal(inputs.manifest.dependencies["node-forge"], "1.4.2");
+  assert.equal(inputs.manifest.dependencies["node-forge"], "1.4.4");
   assert.equal(inputs.lock.packages["node_modules/node-forge"].integrity, verified.registryPackage.integrity);
   assert.equal(assessNodeForgeRegistryAudit(clean, verified).originalRegistryFindings, 0);
 });
@@ -57,7 +57,7 @@ for (const alternative of [
     cpSync(verified.directory, join(fixture, verified.path), {
       recursive: true,
     });
-    const spec = "file:vendor/node-forge-1.4.2";
+    const spec = "file:vendor/node-forge-1.4.4";
     const manifest = {
       dependencies: { "node-forge": spec },
       overrides: { "node-forge": "$node-forge" },
