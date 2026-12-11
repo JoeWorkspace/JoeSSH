@@ -246,7 +246,7 @@
     }
   ],
   "dependencies": {
-    "decode-uri-component": "file:vendor/decode-uri-component-0.5.0",
+    "decode-uri-component": "file:vendor/decode-uri-component-0.5.1",
     "node-forge": "file:vendor/node-forge-1.4.4"
   },
   "overrides": {

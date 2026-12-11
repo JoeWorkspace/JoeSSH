@@ -21,20 +21,20 @@ const metadataFile = "JOESSH-PATCH.json";
 const registrations = Object.freeze([
   Object.freeze({
     name: "decode-uri-component",
-    version: "0.5.0",
-    path: "vendor/decode-uri-component-0.5.0",
-    dependencySpec: "file:vendor/decode-uri-component-0.5.0",
+    version: "0.5.1",
+    path: "vendor/decode-uri-component-0.5.1",
+    dependencySpec: "file:vendor/decode-uri-component-0.5.1",
     metadataSha256:
-      "19e68fc3104e04ccc8c10cf1f24c7ff4a42991ab12b4783f5a2b0b7f645f5656",
+      "bd1de55488846c2603210e380c89b3c9847e57447aa26fdcffb697bb5b981d3d",
     archive:
-      "https://registry.npmjs.org/decode-uri-component/-/decode-uri-component-0.5.0.tgz",
+      "https://registry.npmjs.org/decode-uri-component/-/decode-uri-component-0.5.1.tgz",
     integrity:
-      "sha512-1BiQVoK8C9gUbQU6NzAtO/tkz2qOFpEObMWpcFvhx4fYnj4Oc5yzaJN/LD36ihkVUdXyh5ZekzX+yM+ty/SrPg==",
-    shasum: "4592fa1e1d640ec5e2760e2e168ad2ab5f2c9da1",
+      "sha512-vWHQkXgg2cE3BB4rR0c+PYw9BCQzLoNIRMI7AunIkZst74tw/vpPp7VLoYtsR/cy1f55g3XDWUslfeCZjiZJyA==",
+    shasum: "7f66b25bf435df723f9af55713dcf860a1c297d2",
     repository: "https://github.com/SamVerschueren/decode-uri-component",
-    gitCommit: "a12fabaa28303cc8b5b07e93d128f4fc09fc31e5",
-    securityFixCommit: "fa479dafeede7bedf04e5c89aa78f2a78c664005",
-    advisory: "https://github.com/advisories/GHSA-vcc3-ghjq-m6fr",
+    gitCommit: "58ed85f5adc7cfaee5e49e4d52b067f172d0bcb6",
+    securityFixCommit: "fad01d65b93bd3f2f0dc32dfd8d57a38b57bc608",
+    advisory: "https://github.com/advisories/GHSA-qr28-fpjm-wq7f",
     license: "MIT",
   }),
   NODE_FORGE_REGISTRATION,

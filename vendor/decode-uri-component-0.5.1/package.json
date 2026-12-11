@@ -1,6 +1,6 @@
 {
   "name": "decode-uri-component",
-  "version": "0.5.0",
+  "version": "0.5.1",
   "description": "A better decodeURIComponent",
   "license": "MIT",
   "repository": "SamVerschueren/decode-uri-component",
@@ -11,9 +11,6 @@
     "url": "github.com/SamVerschueren"
   },
   "type": "module",
-  "main": "./index.cjs",
-  "module": "./index.js",
-  "types": "./index.d.ts",
   "exports": {
     "types": "./index.d.ts",
     "import": "./index.js",
@@ -36,5 +33,8 @@
     "components",
     "decoder",
     "url"
-  ]
+  ],
+  "main": "./index.cjs",
+  "module": "./index.js",
+  "types": "./index.d.ts"
 }

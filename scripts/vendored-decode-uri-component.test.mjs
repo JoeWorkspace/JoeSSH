@@ -10,7 +10,7 @@ import test from "node:test";
 import { verifyVendoredNpmPackages } from "./vendored-npm-contract.mjs";
 
 const root = resolve(import.meta.dirname, "..");
-const vendorRelativePath = "vendor/decode-uri-component-0.5.0";
+const vendorRelativePath = "vendor/decode-uri-component-0.5.1";
 const vendorRoot = resolve(root, vendorRelativePath);
 const manifest = readJson(resolve(vendorRoot, "JOESSH-PATCH.json"));
 const rootPackage = readJson(resolve(root, "package.json"));
@@ -23,25 +23,25 @@ test("pins every vendored decoder file to the reviewed npm release and compatibi
   );
   assert.equal(records.length, 1);
   assert.equal(records[0].name, "decode-uri-component");
-  assert.equal(records[0].version, "0.5.0");
+  assert.equal(records[0].version, "0.5.1");
   assert.match(records[0].treeSha256, /^[a-f0-9]{64}$/u);
   assert.ok(Object.isFrozen(records[0]));
 
   assert.deepEqual(manifest.package, {
     name: "decode-uri-component",
-    version: "0.5.0",
+    version: "0.5.1",
     license: "MIT",
   });
   assert.deepEqual(manifest.source, {
     archive:
-      "https://registry.npmjs.org/decode-uri-component/-/decode-uri-component-0.5.0.tgz",
+      "https://registry.npmjs.org/decode-uri-component/-/decode-uri-component-0.5.1.tgz",
     integrity:
-      "sha512-1BiQVoK8C9gUbQU6NzAtO/tkz2qOFpEObMWpcFvhx4fYnj4Oc5yzaJN/LD36ihkVUdXyh5ZekzX+yM+ty/SrPg==",
-    shasum: "4592fa1e1d640ec5e2760e2e168ad2ab5f2c9da1",
+      "sha512-vWHQkXgg2cE3BB4rR0c+PYw9BCQzLoNIRMI7AunIkZst74tw/vpPp7VLoYtsR/cy1f55g3XDWUslfeCZjiZJyA==",
+    shasum: "7f66b25bf435df723f9af55713dcf860a1c297d2",
     repository: "https://github.com/SamVerschueren/decode-uri-component",
-    gitCommit: "a12fabaa28303cc8b5b07e93d128f4fc09fc31e5",
-    securityFixCommit: "fa479dafeede7bedf04e5c89aa78f2a78c664005",
-    advisory: "https://github.com/advisories/GHSA-vcc3-ghjq-m6fr",
+    gitCommit: "58ed85f5adc7cfaee5e49e4d52b067f172d0bcb6",
+    securityFixCommit: "fad01d65b93bd3f2f0dc32dfd8d57a38b57bc608",
+    advisory: "https://github.com/advisories/GHSA-qr28-fpjm-wq7f",
   });
 
   const actualFiles = readdirSync(vendorRoot)
@@ -127,7 +127,7 @@ test("locks every query-string decoder edge to the reviewed CommonJS bridge", ()
   );
   assert.deepEqual(packageLock.packages?.[vendorRelativePath], {
     name: "decode-uri-component",
-    version: "0.5.0",
+    version: "0.5.1",
     license: "MIT",
     engines: { node: ">=14.16" },
   });

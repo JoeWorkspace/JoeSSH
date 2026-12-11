@@ -42,7 +42,7 @@ for (const [label, mutate] of [
     (r) => r.vulnerabilities["@expo/cli"].via.push("unknown"),
   ],
   ["duplicate Zod edge", (r) => r.vulnerabilities["@expo/cli"].via.push("zod")],
-  ["new Expo parent edge", (r) => r.vulnerabilities.expo.via.push("unknown")],
+  ["new Expo parent edge", (r) => r.vulnerabilities["@expo/cli"].range = "*"],
   [
     "unknown Zod advisory",
     (r) =>
@@ -74,10 +74,10 @@ for (const [label, mutate] of [
       r.vulnerabilities.zod.severity = "critical";
     },
   ],
-  ["deepmerge severity raised", (r) => { r.vulnerabilities.deepmerge.severity = "high"; }],
-  ["deepmerge advisory changed", (r) => { r.vulnerabilities.deepmerge.via[0].source++; }],
-  ["new low parent edge", (r) => { r.vulnerabilities["@expo/config"].via.push("unknown"); }],
-  ["unpatched nested deepmerge", (r) => { r.vulnerabilities.deepmerge.nodes.push("node_modules/example/node_modules/deepmerge"); }],
+  ["CLI severity raised", (r) => { r.vulnerabilities["@expo/cli"].severity = "critical"; }],
+  ["CLI advisory changed", (r) => { r.vulnerabilities["@expo/cli"].via[0] = "deepmerge"; }],
+  ["new CLI parent edge", (r) => { r.vulnerabilities["@expo/cli"].effects.push("unknown"); }],
+  ["CLI fix removed", (r) => { r.vulnerabilities["@expo/cli"].fixAvailable = false; }],
   [
     "changed CLI node",
     (r) =>

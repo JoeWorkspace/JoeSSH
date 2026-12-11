@@ -107,7 +107,9 @@ export function isVerifiedZodFinding(report, name, verified) {
     effects: ["@expo/cli"],
     range: "<4.6.6",
     nodes: ["node_modules/@expo/cli/node_modules/zod", "vendor/zod-3.25.76"],
-    fixAvailable: { name: "expo", version: "51.0.39", isSemVerMajor: true },
+    // npm reports a bare true here: the graph no longer carries a resolvable
+    // semver-major upgrade path to an Expo release that ships Zod 4.
+    fixAvailable: true,
   };
   return isDeepStrictEqual(report.vulnerabilities?.zod, expected);
 }

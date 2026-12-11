@@ -183,7 +183,11 @@ for (const [label, change] of [
   [
     "different fix",
     (r) => {
-      r.vulnerabilities.zod.fixAvailable = true;
+      r.vulnerabilities.zod.fixAvailable = {
+        name: "expo",
+        version: "51.0.39",
+        isSemVerMajor: true,
+      };
     },
   ],
   [
