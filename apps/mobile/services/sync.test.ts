@@ -314,6 +314,74 @@ describe('mobile sync service', () => {
     expect(storageMocks.values.has(MOBILE_SYNC_REGISTRATION_STORAGE_KEY)).toBe(false);
   });
 
+  it('rotates the install id when the service already owns it without a recoverable secret', async () => {
+    process.env.EXPO_PUBLIC_ATLASTERM_SYNC_URL = 'http://127.0.0.1:4100';
+    storageMocks.values.set(MOBILE_SYNC_INSTALL_ID_STORAGE_KEY, '1b9d5c4a-b2d8-4d38-9fb9-59ae1ce0e8ef');
+    vi.mocked(fetch)
+      .mockResolvedValueOnce(
+        jsonResponse(
+          {
+            code: 'device_secret_invalid',
+            message: "device registration for an existing device id requires that device's secret",
+          },
+          403,
+        ),
+      )
+      .mockResolvedValueOnce(
+        jsonResponse({
+          device_id: '26a2c7df-c3b8-4f0b-814a-1628f3da5a1d',
+          device_secret: 'f'.repeat(64),
+          server_time: '2026-05-25T00:00:00Z',
+          sync_cursor: '0',
+        }),
+      );
+
+    const pendingDevice = registerDevice();
+    await vi.advanceTimersByTimeAsync(250);
+    const device = await pendingDevice;
+
+    // First attempt presents the persisted install id and, having no secret to
+    // show for it, is refused. The retry must carry a different id, because the
+    // old one is unreachable from this install forever.
+    const firstBody = JSON.parse(String(vi.mocked(fetch).mock.calls[0][1]?.body));
+    const secondBody = JSON.parse(String(vi.mocked(fetch).mock.calls[1][1]?.body));
+    expect(firstBody.device_id).toBe('1b9d5c4a-b2d8-4d38-9fb9-59ae1ce0e8ef');
+    expect(firstBody.device_secret).toBeUndefined();
+    expect(secondBody.device_id).toMatch(UUID_PATTERN);
+    expect(secondBody.device_id).not.toBe('1b9d5c4a-b2d8-4d38-9fb9-59ae1ce0e8ef');
+
+    expect(device).toMatchObject({
+      id: '26a2c7df-c3b8-4f0b-814a-1628f3da5a1d',
+      connectionQuality: 'online',
+    });
+    expect(JSON.parse(storageMocks.values.get(MOBILE_SYNC_REGISTRATION_STORAGE_KEY) ?? '{}')).toEqual({
+      apiBaseUrl: 'http://127.0.0.1:4100',
+      deviceId: '26a2c7df-c3b8-4f0b-814a-1628f3da5a1d',
+      syncCursor: '0',
+      deviceSecret: 'f'.repeat(64),
+    });
+    expect(storageMocks.values.get(MOBILE_SYNC_INSTALL_ID_STORAGE_KEY)).toBe(secondBody.device_id);
+  });
+
+  it('does not rotate the install id when the sync auth token is rejected', async () => {
+    process.env.EXPO_PUBLIC_ATLASTERM_SYNC_URL = 'http://127.0.0.1:4100';
+    storageMocks.values.set(MOBILE_SYNC_INSTALL_ID_STORAGE_KEY, '1b9d5c4a-b2d8-4d38-9fb9-59ae1ce0e8ef');
+    vi.mocked(fetch).mockResolvedValue(
+      jsonResponse({ code: 'invalid_sync_token', message: 'sync token rejected' }, 403),
+    );
+
+    const pendingDevice = registerDevice();
+    const expectation = expect(pendingDevice).rejects.toMatchObject({ code: 'unauthorized' });
+    await vi.advanceTimersByTimeAsync(250);
+    await expectation;
+
+    // A misconfigured token is not a lost credential: the identity stays put and
+    // only one request is made, so fixing the token recovers the same device.
+    expect(fetch).toHaveBeenCalledTimes(1);
+    expect(storageMocks.values.get(MOBILE_SYNC_INSTALL_ID_STORAGE_KEY)).toBe('1b9d5c4a-b2d8-4d38-9fb9-59ae1ce0e8ef');
+    expect(storageMocks.values.has(MOBILE_SYNC_REGISTRATION_STORAGE_KEY)).toBe(false);
+  });
+
   it('pulls a preview from the public v1 sync API', async () => {
     process.env.EXPO_PUBLIC_ATLASTERM_SYNC_URL = 'http://127.0.0.1:4100';
     vi.mocked(fetch).mockResolvedValue(
