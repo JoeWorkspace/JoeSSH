@@ -267,7 +267,7 @@ test("rejects CI drift in the pinned download, checksum, preinstall scan, or abs
     ],
     [
       "reviewed ignore checksum",
-      "c143dfd993aa4e0929ec70a2bad100d64cf3dfb1e44e63afc524c2533b6ae0bf",
+      "671299d5470e5dbf54f0306e35b593882092459445da848c501a3504c2f0607a",
       "060c709073214edf6582b7cb911364b184743516b30a4970493195d04ee47ccf",
     ],
     [

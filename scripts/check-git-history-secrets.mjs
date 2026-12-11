@@ -11,7 +11,7 @@ const EXPECTED_GITLEAKS_ASSET_URL =
 const EXPECTED_GITLEAKS_CONFIG_SHA256 =
   "17692ae221e51b1fe8fa4cd7862e02258d23a8873fc75ebd12251a0372fa2dfe";
 const EXPECTED_GITLEAKS_IGNORE_SHA256 =
-  "c143dfd993aa4e0929ec70a2bad100d64cf3dfb1e44e63afc524c2533b6ae0bf";
+  "671299d5470e5dbf54f0306e35b593882092459445da848c501a3504c2f0607a";
 
 const options = parseArgs(process.argv.slice(2));
 const root = resolve(options.root ?? resolve(import.meta.dirname, ".."));
@@ -191,9 +191,9 @@ function assertReviewedConfiguration(reviewedConfigPath, reviewedIgnorePath) {
     "8f02d1a2b239e18f95fbc8c2ba6d5b6bf97548ad:apps/desktop/src/main.tsx:generic-api-key:151",
     "f81d82d4009d702820ea6c1c77949b63a415961d:apps/desktop/src/main.tsx:generic-api-key:215",
     "49cca7a496f6a6c4134ff363c1171ffcf651393d:apps/desktop/src/main.tsx:generic-api-key:215",
-    "c5d5f23990a74e8880246b015d36fd27c605a0f5:vendor/node-forge-1.4.4/lib/pkcs12.js:generic-api-key:1081",
-    "db4543db6c6d3f193ce3993884ae052a2291fda9:apps/mobile/services/sync.test.ts:generic-api-key:319",
-    "db4543db6c6d3f193ce3993884ae052a2291fda9:apps/mobile/services/sync.test.ts:generic-api-key:368",
+    "3e8efa0e2ffb261f6a0362dc8d1cc2a36d8ac7e4:vendor/node-forge-1.4.4/lib/pkcs12.js:generic-api-key:1081",
+    "7640e981b5cf6a580f84e661c911fcad03de8954:apps/mobile/services/sync.test.ts:generic-api-key:319",
+    "7640e981b5cf6a580f84e661c911fcad03de8954:apps/mobile/services/sync.test.ts:generic-api-key:368",
   ];
   if (
     actualFingerprints.length !== expectedFingerprints.length ||
