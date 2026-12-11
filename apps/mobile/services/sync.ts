@@ -96,6 +96,22 @@ class SyncApiResponseAbortedError extends Error {
   }
 }
 
+/**
+ * A non-2xx answer from the sync API, carrying the status and the `code` from
+ * the error body so callers can branch on the exact failure instead of
+ * pattern-matching the message. `toSyncError` still reads the message, which
+ * keeps the wording stable for anything already matching on it.
+ */
+class SyncApiStatusError extends Error {
+  constructor(
+    readonly status: number,
+    readonly code?: string,
+  ) {
+    super(`sync API failed with ${status}`);
+    this.name = "SyncApiStatusError";
+  }
+}
+
 export function resetRegisteredDeviceMemoryForTests() {
   rememberedInstallId = undefined;
   rememberedInstallIdPromise = undefined;
@@ -213,7 +229,10 @@ async function requestJson(path: string, init?: RequestInit): Promise<unknown> {
     });
 
     if (!response.ok) {
-      throw new Error(`sync API failed with ${response.status}`);
+      throw new SyncApiStatusError(
+        response.status,
+        await readErrorCode(response),
+      );
     }
 
     return await readResponseJsonWithAbort(response, controller.signal);
@@ -236,6 +255,26 @@ async function requestJson(path: string, init?: RequestInit): Promise<unknown> {
     throw error;
   } finally {
     clearTimeout(timeoutId);
+  }
+}
+
+/**
+ * The machine-readable `code` from an error body, when the service sent one.
+ *
+ * Best effort on purpose: the status is what decides the branch, and a body
+ * that cannot be read must not turn a clean 403 into a parse failure. Reading
+ * through `text()` keeps this identical on native and web, and keeps it
+ * compatible with the plain response doubles the unit tests supply.
+ */
+async function readErrorCode(response: Response): Promise<string | undefined> {
+  try {
+    const body = JSON.parse(await response.text()) as { code?: unknown };
+
+    return typeof body?.code === "string" && body.code.length > 0
+      ? body.code
+      : undefined;
+  } catch {
+    return undefined;
   }
 }
 
@@ -612,7 +651,7 @@ export async function registerDevice(): Promise<RegisteredDevice> {
   const storedRegistration = apiBaseUrl
     ? await getStoredRegistration(apiBaseUrl)
     : undefined;
-  const existingDeviceId = storedRegistration?.deviceId ?? installId;
+  let existingDeviceId = storedRegistration?.deviceId ?? installId;
 
   await delay(250);
 
@@ -620,25 +659,38 @@ export async function registerDevice(): Promise<RegisteredDevice> {
     // Re-registering an id the service already knows requires that id's secret.
     // Sending it here is what keeps a fresh install from being mistaken for an
     // attacker claiming the device; the service answers 403 when it is wrong.
-    const presentedSecret =
+    let presentedSecret =
       storedRegistration?.deviceId === existingDeviceId
         ? storedRegistration.deviceSecret
         : undefined;
 
-    const response = parseRegisterDeviceResponse(
-      await requestJson("/v1/devices/register", {
-        body: JSON.stringify({
-          ...(isUuidLike(existingDeviceId)
-            ? { device_id: existingDeviceId }
-            : {}),
-          ...(presentedSecret ? { device_secret: presentedSecret } : {}),
-          platform: request.platform,
-          app_version: Constants.expoConfig?.version ?? "0.1.0-beta.30",
-          display_name: request.displayName,
-        }),
-        method: "POST",
-      }),
-    );
+    let response: SyncRegisterDeviceResponse;
+    try {
+      response = await postRegistration(
+        existingDeviceId,
+        presentedSecret,
+        request,
+      );
+    } catch (error) {
+      if (!isDeviceClaimedError(error)) {
+        throw error;
+      }
+
+      // The service already owns this id, and this install holds no secret that
+      // matches it. That is what a first registration whose response was lost
+      // looks like from here: the id was committed remotely, the credential
+      // never arrived, and every retry would answer 403 forever. Rotating the
+      // install id gives the app a usable identity again; the abandoned record
+      // stays behind with its stream and nobody else can claim it.
+      existingDeviceId = await replaceInstallId();
+      await forgetStoredRegistration(apiBaseUrl);
+      presentedSecret = undefined;
+      response = await postRegistration(
+        existingDeviceId,
+        presentedSecret,
+        request,
+      );
+    }
 
     const registeredDevice = mapRegisteredDevice(response, request);
     const device =
@@ -664,6 +716,43 @@ export async function registerDevice(): Promise<RegisteredDevice> {
 
     throw toSyncError(error);
   }
+}
+
+async function postRegistration(
+  deviceId: string,
+  deviceSecret: string | undefined,
+  request: DeviceRegistrationRequest,
+): Promise<SyncRegisterDeviceResponse> {
+  return parseRegisterDeviceResponse(
+    await requestJson("/v1/devices/register", {
+      body: JSON.stringify({
+        ...(isUuidLike(deviceId) ? { device_id: deviceId } : {}),
+        ...(deviceSecret ? { device_secret: deviceSecret } : {}),
+        platform: request.platform,
+        app_version: Constants.expoConfig?.version ?? "0.1.0-beta.30",
+        display_name: request.displayName,
+      }),
+      method: "POST",
+    }),
+  );
+}
+
+/**
+ * True when the service refused registration because the id is owned by a
+ * credential this install does not hold.
+ *
+ * The branch is keyed on the error code, not the bare 403: a bad sync auth
+ * token also answers 403, and rotating the install id over that would abandon
+ * a perfectly good identity on every misconfigured token. `device_secret_invalid`
+ * is the one answer that says "this id is taken and not by you", which is
+ * exactly the lost-response state.
+ */
+function isDeviceClaimedError(error: unknown): boolean {
+  return (
+    error instanceof SyncApiStatusError &&
+    error.status === 403 &&
+    error.code === "device_secret_invalid"
+  );
 }
 
 export async function pushMobilePresenceCheckpoint(
@@ -849,6 +938,62 @@ async function getOrCreateInstallId() {
     return await rememberedInstallIdPromise;
   } finally {
     rememberedInstallIdPromise = undefined;
+  }
+}
+
+/**
+ * Mint a fresh install id and persist it, abandoning the previous one.
+ *
+ * Only reached when the service reports the old id as owned by a credential
+ * this install never received. The old record stays on the server with its
+ * stream and its secret digest, so nobody can claim it afterwards; this install
+ * simply stops presenting it. Storage failure is not fatal — the rotated id
+ * still holds for this runtime, which is enough to finish registering.
+ */
+async function replaceInstallId(): Promise<string> {
+  const installId = createChangeId();
+  rememberedInstallId = installId;
+  rememberedInstallIdPromise = undefined;
+
+  try {
+    await AsyncStorage.setItem(MOBILE_SYNC_INSTALL_ID_STORAGE_KEY, installId);
+  } catch {
+    // The in-memory ID keeps this runtime usable when storage is unavailable.
+  }
+
+  return installId;
+}
+
+/**
+ * Drop the stored registration for `apiBaseUrl` so the rotated install id is
+ * not shadowed by the dead record on the next read.
+ */
+async function forgetStoredRegistration(
+  apiBaseUrl: string | undefined,
+): Promise<void> {
+  if (!apiBaseUrl) {
+    return;
+  }
+
+  if (rememberedRegistration?.apiBaseUrl === apiBaseUrl) {
+    rememberedRegistration = undefined;
+  }
+
+  try {
+    const value = await AsyncStorage.getItem(
+      MOBILE_SYNC_REGISTRATION_STORAGE_KEY,
+    );
+
+    if (
+      value &&
+      (JSON.parse(value) as Partial<StoredSyncRegistration>).apiBaseUrl ===
+        apiBaseUrl
+    ) {
+      await AsyncStorage.removeItem(MOBILE_SYNC_REGISTRATION_STORAGE_KEY);
+    }
+  } catch {
+    // The in-memory cache is already cleared; a stale entry is rewritten on the
+    // next successful registration.
   }
 }
 
