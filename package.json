@@ -247,12 +247,13 @@
   ],
   "dependencies": {
     "decode-uri-component": "file:vendor/decode-uri-component-0.5.0",
-    "node-forge": "file:vendor/node-forge-1.4.2"
+    "node-forge": "file:vendor/node-forge-1.4.4"
   },
   "overrides": {
     "@expo/cli": {
       "zod": "file:../../../vendor/zod-3.25.76"
     },
+    "cross-spawn": "7.1.2",
     "decode-uri-component": "$decode-uri-component",
     "esbuild": "^0.28.1",
     "nanoid": "3.3.20",
@@ -261,7 +262,27 @@
     "react-native-worklets": "0.10.3",
     "react-test-renderer": "19.2.3",
     "uuid": "11.1.1",
-    "node-forge": "$node-forge"
+    "node-forge": "$node-forge",
+    "@react-native/dev-middleware": {
+      "ws": "7.5.15"
+    },
+    "metro": {
+      "ws": "7.5.15"
+    },
+    "react-devtools-core": {
+      "ws": "7.5.15"
+    },
+    "react-native": {
+      "ws": "7.5.15"
+    },
+    "lighthouse": {
+      "ws": "7.5.15"
+    },
+    "ws@^7": "7.5.15",
+    "ws@^8": "8.23.2",
+    "glob": "14.0.9",
+    "minimatch": "11.0.12",
+    "terser": "5.51.4"
   },
   "devDependencies": {
     "@axe-core/playwright": "^4.11.3",

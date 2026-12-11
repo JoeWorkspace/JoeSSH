@@ -57,8 +57,8 @@ identities. It preserves the upstream findings. It recognizes
 only after the installed source, original-identity report and exact advisory
 leaf match. Diagnostic fixture flags cannot grant that recognition.
 
-The Forge backport was replaced with upstream 1.4.2 in a Node-only
-distribution. The composition checker now recognizes the source-verified Zod
+The Forge backport was replaced with upstream 1.4.4 in a Node-only
+distribution (1.4.2 was retired when npm published advisories against it). The composition checker now recognizes the source-verified Zod
 leaf and its Expo parents only if their complete reviewed graph matches,
 including the independently low-severity deepmerge path. The original report
 is never rewritten. A missing proof, changed advisory, duplicate edge, extra

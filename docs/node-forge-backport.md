@@ -1,17 +1,44 @@
 # Node-only node-forge distribution
 
 JoeSSH uses a Node-only distribution derived from the integrity-verified
-upstream `node-forge@1.4.2` npm archive. This replaces the former 1.4.0 RSA
-security backport; the 1.4.2 release incorporates upstream security fixes.
+upstream `node-forge@1.4.4` npm archive. This supersedes the former 1.4.2
+distribution, which was retired when npm published five new advisories
+against the 1.4.2 identity. The 1.4.4 release incorporates the upstream fixes
+for all five.
 The distribution is not a byte-identical copy of the registry package: it
 omits seven browser/Flash artifacts, restricts exports to Node entry points,
-removes development-only package metadata, and changes one PKCS#12 alias to
-semantically equivalent bracket-property notation for secret-scan compatibility.
-It also removes the previously reviewed duplicate password-derived README seed
-example while preserving the secure random seed example.
+removes development-only package metadata, and removes the previously reviewed
+duplicate password-derived README seed example while preserving the secure
+random seed example. Upstream 1.4.4 already writes the PKCS#12 alias in dot
+notation, which is the reviewed secret-scan-parity form, so no PKCS#12 source
+adjustment is applied and the build asserts that form is present.
 The original metadata and dual-license text are retained. Full per-file source
 and modified hashes are pinned by an independent metadata digest in
 `vendored-node-forge-contract.mjs`. Dist and Flash paths remain unavailable.
+
+## Why 1.4.2 was retired
+
+Five advisories published after the 1.4.2 pin make the "a fresh audit of the
+original identity must have zero findings" contract unsatisfiable at 1.4.2.
+The contract is not relaxed; the pin moves instead.
+
+| Advisory | Severity | Affected range | Subject |
+| --- | --- | --- | --- |
+| GHSA-6889-vf6x-f3g5 | low | `<=1.4.2` | Ed25519 small-order public keys accepted |
+| GHSA-w4xr-hqv8-ch44 | moderate | `<=1.4.2` | TLS client crash on unsupported ServerHello compression |
+| GHSA-j8rw-jp99-435v | moderate | `<=1.4.2` | TLS client crash on handshake record without session |
+| GHSA-6cv4-p8m7-4r25 | moderate | `>=0.1.2 <=1.4.2` | ReDoS in HTTP response header and cookie trimming |
+| GHSA-w73w-hhm4-q25p | low | `<=1.4.3` | RSA multi-prime private keys read as two-prime |
+
+A fresh `npm audit` of the official 1.4.4 identity returns `vulnerabilities: {}`
+with all metadata counters at zero, so the existing zero-finding assertion now
+passes unchanged.
+
+The [upstream 1.4.2 to 1.4.4 comparison](https://github.com/digitalbazaar/forge/compare/v1.4.2...v1.4.4)
+touches 16 files: `README.md`, the three `dist/*.min.js` bundles and eleven
+`lib/*.js` modules (`ed25519`, `http`, `jsbn`, `log`, `prng`, `rc2`, `rsa`,
+`ssh`, `tls`, `util`, `x509`), plus `package.json`. The file set is unchanged:
+59 archive files and 49 `lib/*.js` modules in both releases.
 
 The [upstream 1.4.0 to 1.4.2 comparison](https://github.com/digitalbazaar/forge/compare/v1.4.0...v1.4.2)
 includes changes for RSA DER verification, ASN.1 resource limits, PEM parsing,
