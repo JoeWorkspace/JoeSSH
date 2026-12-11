@@ -148,7 +148,7 @@ test("rejects any broadened history ignore entry before invoking Gitleaks", (t) 
   );
   const result = run(fixture);
   assert.equal(result.status, 1);
-  assert.match(result.stderr, /only the twenty reviewed historical fixture and upstream false-positive/);
+  assert.match(result.stderr, /only the twenty-one reviewed historical fixture and upstream false-positive/);
   assert.equal(
     existsSync(fixture.logPath),
     false,
@@ -264,7 +264,7 @@ test("rejects CI drift in the pinned download, checksum, preinstall scan, or abs
     ],
     [
       "reviewed ignore checksum",
-      "b9236a29be1832e8e3e90ccb941419f11f6afe9a4ae0c036b741bf8a0e3dd2db",
+      "2699cfaeb9904e3948d01fb26bb7b0a8b8c3fba5b53ccff0b679d8037b8b4578",
       "060c709073214edf6582b7cb911364b184743516b30a4970493195d04ee47ccf",
     ],
     [
