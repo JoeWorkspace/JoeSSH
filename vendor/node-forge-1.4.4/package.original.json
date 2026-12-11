@@ -108,7 +108,9 @@
     "lint": "eslint *.js lib/*.js tests/*.js tests/**/*.js examples/*.js flash/*.js"
   },
   "nyc": {
-    "exclude": ["tests"]
+    "exclude": [
+      "tests"
+    ]
   },
   "jspm": {
     "format": "amd"
