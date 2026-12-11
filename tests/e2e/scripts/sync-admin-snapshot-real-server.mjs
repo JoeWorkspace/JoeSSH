@@ -85,8 +85,10 @@ function syncServiceEnv(overrides) {
 }
 
 async function seedSyncLedger(baseUrl) {
-  const desktopDeviceId = await registerDevice(baseUrl, 'Real Sync Desktop', 'desktop');
-  const mobileDeviceId = await registerDevice(baseUrl, 'Real Sync Mobile', 'ios');
+  const desktop = await registerDevice(baseUrl, 'Real Sync Desktop', 'desktop');
+  const mobile = await registerDevice(baseUrl, 'Real Sync Mobile', 'ios');
+  const desktopDeviceId = desktop.deviceId;
+  const mobileDeviceId = mobile.deviceId;
   const changeId = randomUUID();
 
   const push = await fetch(`${baseUrl}/v1/sync/push`, {
@@ -103,6 +105,7 @@ async function seedSyncLedger(baseUrl) {
         },
       ],
       device_id: desktopDeviceId,
+      device_secret: desktop.deviceSecret,
     }),
     headers: {
       Authorization: `Bearer ${syncToken}`,
@@ -147,7 +150,13 @@ async function registerDevice(baseUrl, displayName, platform) {
   if (!body.device_id) {
     throw new Error(`Real Sync device registration did not return a device_id: ${JSON.stringify(body)}`);
   }
-  return body.device_id;
+  // V-01: the service issues a per-device secret exactly once, at registration.
+  // Every later push or pull for this id must present it, so the seed has to
+  // carry it forward instead of replaying a bare device id.
+  if (typeof body.device_secret !== 'string' || body.device_secret.length === 0) {
+    throw new Error(`Real Sync device registration did not return a device_secret: ${JSON.stringify(body)}`);
+  }
+  return { deviceId: body.device_id, deviceSecret: body.device_secret };
 }
 
 async function assertReady(baseUrl) {

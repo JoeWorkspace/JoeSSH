@@ -435,6 +435,9 @@ async function seedSyncData(syncBaseUrl) {
   if (!register.body?.device_id || register.body?.sync_cursor !== "0") {
     throw new Error(`Sync device registration returned an unexpected body: ${JSON.stringify(register.body)}`);
   }
+  if (typeof register.body?.device_secret !== "string" || register.body.device_secret.length === 0) {
+    throw new Error(`Sync device registration did not return device_secret: ${JSON.stringify(register.body)}`);
+  }
 
   const changeId = randomUUID();
   const entityId = "release-topology-profile";
@@ -451,6 +454,7 @@ async function seedSyncData(syncBaseUrl) {
       },
     ],
     device_id: register.body.device_id,
+    device_secret: register.body.device_secret,
   });
   if (push.status !== 202) {
     throw new Error(`Expected Sync push to return 202, got ${push.status}: ${JSON.stringify(push.body)}`);

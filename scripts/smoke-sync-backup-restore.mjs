@@ -73,10 +73,12 @@ try {
   }
 
   service = await startSyncService("seed");
-  const desktopDeviceId = await registerDevice(service.baseUrl, "Backup Restore Desktop");
-  const mobileDeviceId = await registerDevice(service.baseUrl, "Backup Restore Mobile");
-  const firstChangeId = await pushSmokeChange(service.baseUrl, desktopDeviceId, "0", "prod-edge-restore-primary");
-  await assertPulledChange(service.baseUrl, mobileDeviceId, "0", firstChangeId, "server-1");
+  const desktop = await registerDevice(service.baseUrl, "Backup Restore Desktop");
+  const mobile = await registerDevice(service.baseUrl, "Backup Restore Mobile");
+  const desktopDeviceId = desktop.deviceId;
+  const mobileDeviceId = mobile.deviceId;
+  const firstChangeId = await pushSmokeChange(service.baseUrl, desktop, "0", "prod-edge-restore-primary");
+  await assertPulledChange(service.baseUrl, mobile, "0", firstChangeId, "server-1");
   await assertAdminSnapshot(service.baseUrl, [desktopDeviceId, mobileDeviceId], [firstChangeId], 1);
   await assertMetrics(service.baseUrl, {
     backupRecoveries: 0,
@@ -101,7 +103,7 @@ try {
   const recoveryStartedAt = Date.now();
   service = await startSyncService("restore");
   const recoveryDurationMs = Date.now() - recoveryStartedAt;
-  await assertPulledChange(service.baseUrl, mobileDeviceId, "0", firstChangeId, "server-1");
+  await assertPulledChange(service.baseUrl, mobile, "0", firstChangeId, "server-1");
   await assertAdminSnapshot(service.baseUrl, [desktopDeviceId, mobileDeviceId], [firstChangeId], 1);
   await assertMetrics(service.baseUrl, {
     backupRecoveries: 1,
@@ -110,8 +112,8 @@ try {
     tempRecoveries: 0,
   });
 
-  const secondChangeId = await pushSmokeChange(service.baseUrl, mobileDeviceId, "server-1", "prod-edge-restore-followup");
-  await assertPulledChange(service.baseUrl, desktopDeviceId, "server-1", secondChangeId, "server-2");
+  const secondChangeId = await pushSmokeChange(service.baseUrl, mobile, "server-1", "prod-edge-restore-followup");
+  await assertPulledChange(service.baseUrl, desktop, "server-1", secondChangeId, "server-2");
   await assertAdminSnapshot(service.baseUrl, [desktopDeviceId, mobileDeviceId], [firstChangeId, secondChangeId], 2);
   await assertMetrics(service.baseUrl, {
     backupRecoveries: 1,
@@ -277,10 +279,13 @@ async function registerDevice(url, displayName) {
   if (!body.device_id) {
     throw new Error("Device registration did not return device_id");
   }
-  return body.device_id;
+  if (typeof body.device_secret !== "string" || body.device_secret.length === 0) {
+    throw new Error("Device registration did not return device_secret");
+  }
+  return { deviceId: body.device_id, deviceSecret: body.device_secret };
 }
 
-async function pushSmokeChange(url, deviceId, baseCursor, entityId) {
+async function pushSmokeChange(url, device, baseCursor, entityId) {
   const changeId = randomUUID();
   const response = await fetch(`${url}/v1/sync/push`, {
     body: JSON.stringify({
@@ -295,7 +300,8 @@ async function pushSmokeChange(url, deviceId, baseCursor, entityId) {
           payload: { encrypted_blob: `backup-restore-ciphertext-${changeId}` },
         },
       ],
-      device_id: deviceId,
+      device_id: device.deviceId,
+      device_secret: device.deviceSecret,
     }),
     headers: {
       Authorization: `Bearer ${syncToken}`,
@@ -314,14 +320,17 @@ async function pushSmokeChange(url, deviceId, baseCursor, entityId) {
   return changeId;
 }
 
-async function assertPulledChange(url, deviceId, since, changeId, expectedCursor) {
+async function assertPulledChange(url, device, since, changeId, expectedCursor) {
   let cursor = since;
   let finalBody;
   let found = false;
 
   for (let page = 0; page < 20; page += 1) {
-    const response = await fetch(`${url}/v1/sync/pull?device_id=${deviceId}&since=${encodeURIComponent(cursor)}`, {
-      headers: { Authorization: `Bearer ${syncToken}` },
+    const response = await fetch(`${url}/v1/sync/pull?device_id=${device.deviceId}&since=${encodeURIComponent(cursor)}`, {
+      headers: {
+        Authorization: `Bearer ${syncToken}`,
+        "x-device-secret": device.deviceSecret,
+      },
     });
 
     if (!response.ok) {
