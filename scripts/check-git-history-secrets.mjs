@@ -11,7 +11,7 @@ const EXPECTED_GITLEAKS_ASSET_URL =
 const EXPECTED_GITLEAKS_CONFIG_SHA256 =
   "17692ae221e51b1fe8fa4cd7862e02258d23a8873fc75ebd12251a0372fa2dfe";
 const EXPECTED_GITLEAKS_IGNORE_SHA256 =
-  "b9236a29be1832e8e3e90ccb941419f11f6afe9a4ae0c036b741bf8a0e3dd2db";
+  "2699cfaeb9904e3948d01fb26bb7b0a8b8c3fba5b53ccff0b679d8037b8b4578";
 
 const options = parseArgs(process.argv.slice(2));
 const root = resolve(options.root ?? resolve(import.meta.dirname, ".."));
@@ -191,6 +191,7 @@ function assertReviewedConfiguration(reviewedConfigPath, reviewedIgnorePath) {
     "8f02d1a2b239e18f95fbc8c2ba6d5b6bf97548ad:apps/desktop/src/main.tsx:generic-api-key:151",
     "f81d82d4009d702820ea6c1c77949b63a415961d:apps/desktop/src/main.tsx:generic-api-key:215",
     "49cca7a496f6a6c4134ff363c1171ffcf651393d:apps/desktop/src/main.tsx:generic-api-key:215",
+    "c5d5f23990a74e8880246b015d36fd27c605a0f5:vendor/node-forge-1.4.4/README.md:generic-api-key:1551",
   ];
   if (
     actualFingerprints.length !== expectedFingerprints.length ||
@@ -199,7 +200,7 @@ function assertReviewedConfiguration(reviewedConfigPath, reviewedIgnorePath) {
     )
   ) {
     console.error(
-      "The Gitleaks ignore file must contain only the twenty reviewed historical fixture and upstream false-positive fingerprints.",
+      "The Gitleaks ignore file must contain only the twenty-one reviewed historical fixture and upstream false-positive fingerprints.",
     );
     process.exit(1);
   }
