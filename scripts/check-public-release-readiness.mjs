@@ -595,7 +595,7 @@ function checkCiPublicReleaseWiring() {
     'if [[ "${actual_version}" != "${GITLEAKS_VERSION}" ]]; then',
     "Scan full Git history before dependency installation",
     "17692ae221e51b1fe8fa4cd7862e02258d23a8873fc75ebd12251a0372fa2dfe",
-    "2699cfaeb9904e3948d01fb26bb7b0a8b8c3fba5b53ccff0b679d8037b8b4578",
+    "bc3e6c82db1fb49aaa24d91b7bb7b115a13c22d15b8e24aacd7fe224df0056a5",
     '"${gitleaks_bin}" git',
     "JOESSH_GITLEAKS_COMMAND: ${{ runner.temp }}/gitleaks-bin/gitleaks",
   ];
