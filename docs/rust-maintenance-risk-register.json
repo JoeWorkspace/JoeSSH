@@ -1,9 +1,9 @@
 {
   "schemaVersion": 1,
   "lockfile": "apps/desktop/src-tauri/Cargo.lock",
-  "reviewedAt": "2026-09-11",
-  "reviewBy": "2026-11-28",
-  "reason": "Six exact informational notices remain for proc-macro-error and the unic crates in the existing Tauri dependency chain. RustSec withdrew ten GTK3 maintenance advisories in commit b266fb89baa88c73c6aaa53e0e87509c80bdf962 on 2026-09-08 after upstream development resumed; those stale registrations were removed. The existing review deadline is unchanged. Vulnerabilities, unsoundness, yanked crates and unknown notices remain blocking.",
+  "reviewedAt": "2026-12-11",
+  "reviewBy": "2027-03-10",
+  "reason": "Seven exact informational notices remain in the Tauri dependency chain. proc-macro-error arrives through the GTK3 proc-macro path; the five UNIC 0.9 packages arrive through tauri-utils -> urlpattern 0.3; chrono arrives only as an optional dependency of serde_with that no activated feature enables, so it is present in the lockfile but absent from the compiled graph. The sync service and the root workspace no longer depend on chrono at all: they were migrated to time 0.3 and the root Cargo.lock now audits clean. RustSec withdrew ten GTK3 maintenance advisories in commit b266fb89baa88c73c6aaa53e0e87509c80bdf962 on 2026-09-08 after upstream development resumed; those stale registrations were removed. Vulnerabilities, unsoundness, yanked crates and unknown notices remain blocking.",
   "notices": [
     {
       "id": "RUSTSEC-2024-0370",
@@ -12,6 +12,14 @@
       "checksum": "da25490ff9892aab3fcf7c36f08cfb902dd3e71ca0f9f9517bea02a73a5ce38c",
       "source": "registry+https://github.com/rust-lang/crates.io-index",
       "reference": "https://gitlab.com/CreepySkeleton/proc-macro-error/-/issues/20"
+    },
+    {
+      "id": "RUSTSEC-2026-0543",
+      "package": "chrono",
+      "version": "0.4.44",
+      "checksum": "c673075a2e0e5f4a1dde27ce9dee1ea4558c7ffe648f576438a20ca1d2acc4b0",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "reference": "https://github.com/chronotope/chrono/issues/1768"
     },
     {
       "id": "RUSTSEC-2025-0081",

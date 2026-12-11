@@ -22,8 +22,9 @@ use axum::{
     routing::{get, post},
     Json, Router,
 };
-use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
+use time::format_description::well_known::Rfc3339;
+use time::OffsetDateTime;
 use tokio::net::TcpListener;
 use tower_http::{
     cors::{AllowOrigin, CorsLayer},
@@ -373,7 +374,8 @@ struct RegisteredDeviceRecord {
     platform: DevicePlatform,
     app_version: String,
     display_name: Option<String>,
-    registered_at: DateTime<Utc>,
+    #[serde(with = "time::serde::rfc3339")]
+    registered_at: OffsetDateTime,
     /// SHA-256 hex digest of the device's registration secret.
     ///
     /// This is the ownership proof for `device_id`: registration returns the
@@ -397,8 +399,10 @@ struct StoredChange {
     operation: SyncOperation,
     payload: serde_json::Value,
     #[allow(dead_code)]
-    client_time: DateTime<Utc>,
-    server_time: DateTime<Utc>,
+    #[serde(with = "time::serde::rfc3339")]
+    client_time: OffsetDateTime,
+    #[serde(with = "time::serde::rfc3339")]
+    server_time: OffsetDateTime,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -407,7 +411,8 @@ struct StoredAuditEvent {
     action: String,
     actor: String,
     target: String,
-    time: DateTime<Utc>,
+    #[serde(with = "time::serde::rfc3339")]
+    time: OffsetDateTime,
 }
 
 #[tokio::main]
@@ -1260,7 +1265,7 @@ async fn healthz(State(state): State<Arc<AppState>>) -> Json<HealthResponse> {
         ok: true,
         service: state.service_name,
         version: env!("CARGO_PKG_VERSION"),
-        checked_at: Utc::now(),
+        checked_at: OffsetDateTime::now_utc(),
     })
 }
 
@@ -1282,7 +1287,7 @@ async fn metrics(State(state): State<Arc<AppState>>) -> Response {
 }
 
 async fn readyz(State(state): State<Arc<AppState>>) -> Response {
-    let checked_at = Utc::now();
+    let checked_at = OffsetDateTime::now_utc();
     match storage_readiness(state.storage_path.as_deref()) {
         Ok(storage) => (
             StatusCode::OK,
@@ -1366,7 +1371,7 @@ async fn register_device(
     }
 
     let device_id = request.device_id.unwrap_or_else(Uuid::new_v4);
-    let server_time = Utc::now();
+    let server_time = OffsetDateTime::now_utc();
 
     let mut store = state.store.lock().expect("sync store mutex poisoned");
     let previous_store = store.clone();
@@ -1768,7 +1773,7 @@ impl SyncStore {
             operation: change.operation,
             payload: change.payload,
             client_time: change.client_time,
-            server_time: Utc::now(),
+            server_time: OffsetDateTime::now_utc(),
         });
         self.prune_processed_ids();
     }
@@ -1870,7 +1875,8 @@ impl SyncStore {
             let last_activity = last_change
                 .map(|change| change.server_time)
                 .unwrap_or(device.registered_at);
-            let seconds_since_activity = (Utc::now() - last_activity).num_seconds();
+            let seconds_since_activity =
+                (OffsetDateTime::now_utc() - last_activity).whole_seconds();
 
             if seconds_since_activity > 600 {
                 AdminDeviceStatus::Offline
@@ -1885,8 +1891,8 @@ impl SyncStore {
             cursor,
             id: device.device_id.to_string(),
             last_seen: last_change
-                .map(|change| change.server_time.to_rfc3339())
-                .unwrap_or_else(|| device.registered_at.to_rfc3339()),
+                .map(|change| rfc3339_timestamp(change.server_time))
+                .unwrap_or_else(|| rfc3339_timestamp(device.registered_at)),
             name: device
                 .display_name
                 .clone()
@@ -1903,7 +1909,7 @@ impl SyncStore {
             actor: "Sync API",
             id: format!("audit-{}", change.id),
             target: format!("{}:{}", change.entity_type, change.entity_id),
-            time: change.server_time.to_rfc3339(),
+            time: rfc3339_timestamp(change.server_time),
         });
 
         let stored_events = self.audit_log.iter().rev().map(|event| AdminAuditEvent {
@@ -1911,7 +1917,7 @@ impl SyncStore {
             actor: "Sync API",
             id: event.id.clone(),
             target: event.target.clone(),
-            time: event.time.to_rfc3339(),
+            time: rfc3339_timestamp(event.time),
         });
 
         let mut events: Vec<AdminAuditEvent> = change_events.chain(stored_events).collect();
@@ -1937,6 +1943,19 @@ impl From<&StoredChange> for SyncChangeEnvelope {
 
 fn cursor_from_sequence(sequence: u64) -> String {
     format!("server-{sequence}")
+}
+
+/// Render a timestamp as an RFC 3339 string.
+///
+/// The admin snapshot and audit surfaces expose timestamps as strings, while
+/// the sync payloads serialize through `time::serde::rfc3339`. Both must emit
+/// the identical `2026-05-24T00:00:00Z` shape documented in `docs/sync-api.md`;
+/// a plain `Display` would render `2026-05-24 0:00:00.0 +00:00:00` and break the
+/// contract.
+fn rfc3339_timestamp(value: OffsetDateTime) -> String {
+    value
+        .format(&Rfc3339)
+        .unwrap_or_else(|_| String::from("1970-01-01T00:00:00Z"))
 }
 
 fn registration_audit_event_id(device_id: Uuid) -> String {
@@ -2077,7 +2096,8 @@ struct HealthResponse {
     ok: bool,
     service: &'static str,
     version: &'static str,
-    checked_at: DateTime<Utc>,
+    #[serde(with = "time::serde::rfc3339")]
+    checked_at: OffsetDateTime,
 }
 
 #[derive(Serialize)]
@@ -2085,7 +2105,8 @@ struct ReadinessResponse {
     ok: bool,
     service: &'static str,
     version: &'static str,
-    checked_at: DateTime<Utc>,
+    #[serde(with = "time::serde::rfc3339")]
+    checked_at: OffsetDateTime,
     storage: StorageReadiness,
 }
 
@@ -2131,7 +2152,8 @@ impl DevicePlatform {
 struct RegisterDeviceResponse {
     device_id: Uuid,
     sync_cursor: String,
-    server_time: DateTime<Utc>,
+    #[serde(with = "time::serde::rfc3339")]
+    server_time: OffsetDateTime,
     /// Present only on the response that first established this device id.
     /// The client must persist it and present it on every later register,
     /// push, and pull for that id.
@@ -2156,7 +2178,8 @@ struct SyncChange {
     entity_id: String,
     operation: SyncOperation,
     payload: serde_json::Value,
-    client_time: DateTime<Utc>,
+    #[serde(with = "time::serde::rfc3339")]
+    client_time: OffsetDateTime,
 }
 
 #[derive(Debug, Clone, Copy, Deserialize, Serialize)]
@@ -2293,7 +2316,8 @@ struct SyncChangeEnvelope {
     operation: SyncOperation,
     payload: serde_json::Value,
     sync_cursor: String,
-    server_time: DateTime<Utc>,
+    #[serde(with = "time::serde::rfc3339")]
+    server_time: OffsetDateTime,
 }
 
 #[derive(Serialize)]
@@ -2312,6 +2336,12 @@ mod tests {
     };
     use serde_json::{json, Value};
     use tower::util::ServiceExt;
+
+    /// Timestamp literal for JSON fixtures. The sync API accepts RFC 3339
+    /// strings, and `time::serde::rfc3339` only deserializes from that shape.
+    fn rfc3339_now() -> String {
+        rfc3339_timestamp(OffsetDateTime::now_utc())
+    }
 
     #[test]
     fn bind_safety_allows_loopback_without_token() {
@@ -2499,7 +2529,7 @@ mod tests {
                     "entity_id": "prod-edge-01",
                     "operation": "update",
                     "payload": { "host": "prod-edge-01" },
-                    "client_time": Utc::now()
+                    "client_time": rfc3339_now()
                 }]
             }),
         )
@@ -2843,7 +2873,7 @@ mod tests {
                     "entity_id": "prod-edge-01",
                     "operation": "update",
                     "payload": { "encrypted_blob": "ciphertext" },
-                    "client_time": Utc::now()
+                    "client_time": rfc3339_now()
                 }]
             }),
         )
@@ -3139,7 +3169,7 @@ mod tests {
                     "entity_id": "prod-edge-01",
                     "operation": "update",
                     "payload": { "encrypted_blob": "ciphertext" },
-                    "client_time": Utc::now()
+                    "client_time": rfc3339_now()
                 }]
             }),
         )
@@ -3167,7 +3197,7 @@ mod tests {
                     "entity_id": "prod-edge-01",
                     "operation": "update",
                     "payload": { "encrypted_blob": "ciphertext-1" },
-                    "client_time": Utc::now()
+                    "client_time": rfc3339_now()
                 }]
             }),
         )
@@ -3186,7 +3216,7 @@ mod tests {
                     "entity_id": "prod-edge-02",
                     "operation": "update",
                     "payload": { "encrypted_blob": "ciphertext-2" },
-                    "client_time": Utc::now()
+                    "client_time": rfc3339_now()
                 }]
             }),
         )
@@ -3211,7 +3241,7 @@ mod tests {
                     "entity_id": "prod-edge-02",
                     "operation": "update",
                     "payload": { "encrypted_blob": "ciphertext-2" },
-                    "client_time": Utc::now()
+                    "client_time": rfc3339_now()
                 }]
             }),
         )
@@ -3252,7 +3282,7 @@ mod tests {
                         "entity_id": entity_id,
                         "operation": "update",
                         "payload": { "encrypted_blob": "ciphertext" },
-                        "client_time": Utc::now()
+                        "client_time": rfc3339_now()
                     }]
                 }),
             )
@@ -3284,7 +3314,7 @@ mod tests {
                 "entity_id": "prod-edge-01",
                 "operation": "update",
                 "payload": { "encrypted_blob": "ciphertext" },
-                "client_time": Utc::now()
+                "client_time": rfc3339_now()
             }]
         });
 
@@ -3319,7 +3349,7 @@ mod tests {
                         "entity_id": "prod-edge-01",
                         "operation": "update",
                         "payload": { "encrypted_blob": "ciphertext-1" },
-                        "client_time": Utc::now()
+                        "client_time": rfc3339_now()
                     },
                     {
                         "id": Uuid::new_v4(),
@@ -3327,7 +3357,7 @@ mod tests {
                         "entity_id": "prod-edge-02",
                         "operation": "update",
                         "payload": { "encrypted_blob": "ciphertext-2" },
-                        "client_time": Utc::now()
+                        "client_time": rfc3339_now()
                     }
                 ]
             }),
@@ -3365,7 +3395,7 @@ mod tests {
                     "entity_id": "prod-edge-01",
                     "operation": "update",
                     "payload": { "encrypted_blob": "ciphertext-1" },
-                    "client_time": Utc::now()
+                    "client_time": rfc3339_now()
                 }]
             }),
         )
@@ -3384,7 +3414,7 @@ mod tests {
                         "entity_id": "prod-edge-02",
                         "operation": "update",
                         "payload": { "encrypted_blob": "ciphertext-2" },
-                        "client_time": Utc::now()
+                        "client_time": rfc3339_now()
                     },
                     {
                         "id": Uuid::new_v4(),
@@ -3392,7 +3422,7 @@ mod tests {
                         "entity_id": "prod-edge-03",
                         "operation": "update",
                         "payload": { "encrypted_blob": "ciphertext-3" },
-                        "client_time": Utc::now()
+                        "client_time": rfc3339_now()
                     }
                 ]
             }),
@@ -3435,7 +3465,7 @@ mod tests {
                     "entity_id": "prod-edge-01",
                     "operation": "update",
                     "payload": { "encrypted_blob": oversized_blob },
-                    "client_time": Utc::now()
+                    "client_time": rfc3339_now()
                 }]
             }),
         )
@@ -3470,7 +3500,7 @@ mod tests {
                     "entity_id": "prod-edge-01",
                     "operation": "update",
                     "payload": { "encrypted_blob": "ciphertext" },
-                    "client_time": Utc::now()
+                    "client_time": rfc3339_now()
                 }]
             }),
         )
@@ -3534,7 +3564,7 @@ mod tests {
                         "entity_id": "prod-edge-01",
                         "operation": "update",
                         "payload": { "encrypted_blob": "ciphertext-1" },
-                        "client_time": Utc::now()
+                        "client_time": rfc3339_now()
                     },
                     {
                         "id": second_change_id,
@@ -3542,7 +3572,7 @@ mod tests {
                         "entity_id": "prod-edge-02",
                         "operation": "update",
                         "payload": { "encrypted_blob": "ciphertext-2" },
-                        "client_time": Utc::now()
+                        "client_time": rfc3339_now()
                     },
                     {
                         "id": third_change_id,
@@ -3550,7 +3580,7 @@ mod tests {
                         "entity_id": "prod-edge-03",
                         "operation": "update",
                         "payload": { "encrypted_blob": "ciphertext-3" },
-                        "client_time": Utc::now()
+                        "client_time": rfc3339_now()
                     }
                 ]
             }),
@@ -3599,7 +3629,7 @@ mod tests {
                         "entity_id": "prod-edge-01",
                         "operation": "update",
                         "payload": { "encrypted_blob": "ciphertext-1" },
-                        "client_time": Utc::now()
+                        "client_time": rfc3339_now()
                     },
                     {
                         "id": Uuid::new_v4(),
@@ -3607,7 +3637,7 @@ mod tests {
                         "entity_id": "prod-edge-02",
                         "operation": "update",
                         "payload": { "encrypted_blob": "ciphertext-2" },
-                        "client_time": Utc::now()
+                        "client_time": rfc3339_now()
                     }
                 ]
             }),
@@ -3644,7 +3674,7 @@ mod tests {
                     "entity_id": "desktop-local",
                     "operation": "update",
                     "payload": { "encrypted_blob": "desktop" },
-                    "client_time": Utc::now()
+                    "client_time": rfc3339_now()
                 }]
             }),
         )
@@ -3662,7 +3692,7 @@ mod tests {
                     "entity_id": "mobile-local",
                     "operation": "update",
                     "payload": { "encrypted_blob": "mobile" },
-                    "client_time": Utc::now()
+                    "client_time": rfc3339_now()
                 }]
             }),
         )
@@ -3720,7 +3750,7 @@ mod tests {
                     "entity_id": "prod-edge-01",
                     "operation": "update",
                     "payload": { "encrypted_blob": "ciphertext" },
-                    "client_time": Utc::now()
+                    "client_time": rfc3339_now()
                 }]
             }),
         )
@@ -3774,7 +3804,7 @@ mod tests {
                     "entity_id": "prod-edge-01",
                     "operation": "update",
                     "payload": { "encrypted_blob": "ciphertext" },
-                    "client_time": Utc::now()
+                    "client_time": rfc3339_now()
                 }]
             }),
         )
@@ -3872,7 +3902,7 @@ mod tests {
     fn storage_path_rejects_ledgers_with_too_many_changes() {
         let storage_path = test_storage_path("too-many-changes");
         let device_id = Uuid::new_v4();
-        let now = Utc::now();
+        let now = OffsetDateTime::now_utc();
         fs::write(
             &storage_path,
             serde_json::to_vec_pretty(&SyncStore {
@@ -3980,7 +4010,7 @@ mod tests {
                     "entity_id": "prod-edge-01",
                     "operation": "update",
                     "payload": { "encrypted_blob": "ciphertext" },
-                    "client_time": Utc::now()
+                    "client_time": rfc3339_now()
                 }]
             }),
         )
@@ -4033,7 +4063,7 @@ mod tests {
                     "entity_id": "prod-edge-01",
                     "operation": "update",
                     "payload": { "encrypted_blob": "ciphertext" },
-                    "client_time": Utc::now()
+                    "client_time": rfc3339_now()
                 }]
             }),
         )
@@ -4099,7 +4129,7 @@ mod tests {
                 "entity_id": "prod-edge-01",
                 "operation": "update",
                 "payload": { "encrypted_blob": "ciphertext" },
-                "client_time": Utc::now()
+                "client_time": rfc3339_now()
             }]
         });
 
@@ -4144,7 +4174,7 @@ mod tests {
     fn loaded_storage_normalizes_latest_cursor_and_processed_change_ids() {
         let device_id = Uuid::new_v4();
         let change_id = Uuid::new_v4();
-        let now = Utc::now();
+        let now = OffsetDateTime::now_utc();
         let store = normalize_loaded_store(
             SyncStore {
                 schema_version: 0,
@@ -4191,7 +4221,7 @@ mod tests {
     #[test]
     fn accept_change_prunes_processed_change_ids_without_trimming_changes() {
         let device_id = Uuid::new_v4();
-        let now = Utc::now();
+        let now = OffsetDateTime::now_utc();
         let first_change_id = Uuid::new_v4();
         let retained_change_id = Uuid::new_v4();
         let mut store = SyncStore::default();
@@ -4247,7 +4277,7 @@ mod tests {
     #[test]
     fn audit_log_retention_is_bounded_before_persisting() {
         let storage_path = test_storage_path("audit-log-retention");
-        let now = Utc::now();
+        let now = OffsetDateTime::now_utc();
         let mut store = SyncStore::default();
 
         for index in 0..AUDIT_LOG_RETENTION + 3 {
@@ -4256,7 +4286,7 @@ mod tests {
                 action: format!("Audit event {index}"),
                 actor: "Sync API".into(),
                 target: format!("device:{index}"),
-                time: now + chrono::Duration::seconds(index as i64),
+                time: now + time::Duration::seconds(index as i64),
             });
         }
         persist_store(Some(storage_path.as_path()), &store, u64::MAX).unwrap();
@@ -4276,7 +4306,7 @@ mod tests {
 
     #[test]
     fn admin_snapshot_returns_recent_audit_event_limit_from_bounded_log() {
-        let now = Utc::now();
+        let now = OffsetDateTime::now_utc();
         let mut store = SyncStore::default();
 
         for index in 0..AUDIT_LOG_RETENTION + 2 {
@@ -4285,7 +4315,7 @@ mod tests {
                 action: format!("Audit event {index}"),
                 actor: "Sync API".into(),
                 target: format!("device:{index}"),
-                time: now + chrono::Duration::seconds(index as i64),
+                time: now + time::Duration::seconds(index as i64),
             });
         }
 
@@ -4322,7 +4352,7 @@ mod tests {
                     "entity_id": entity_id,
                     "operation": "update",
                     "payload": { "encrypted_blob": "desktop-ciphertext" },
-                    "client_time": Utc::now()
+                    "client_time": rfc3339_now()
                 }]
             }),
         )
@@ -4339,7 +4369,7 @@ mod tests {
                     "entity_id": entity_id,
                     "operation": "update",
                     "payload": { "encrypted_blob": "mobile-ciphertext" },
-                    "client_time": Utc::now()
+                    "client_time": rfc3339_now()
                 }]
             }),
         )

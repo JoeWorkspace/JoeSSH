@@ -368,7 +368,7 @@ const checks = [
     label: "Rust source avoids exposing sync payloads in admin audit events",
     source: source,
     pattern:
-      /fn admin_audit_events\(&self\) -> Vec<AdminAuditEvent>[\s\S]*target: format!\("\{\}:\{\}", change\.entity_type, change\.entity_id\),[\s\S]*time: change\.server_time\.to_rfc3339\(\),/,
+      /fn admin_audit_events\(&self\) -> Vec<AdminAuditEvent>[\s\S]*target: format!\("\{\}:\{\}", change\.entity_type, change\.entity_id\),[\s\S]*time: rfc3339_timestamp\(change\.server_time\),/,
   },
   {
     label: "Rust source includes admin snapshot auth and projection tests",
