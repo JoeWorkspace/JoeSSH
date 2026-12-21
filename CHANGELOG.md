@@ -21,6 +21,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   backup is inaccessible or read-only, even if its directory is writable.
 - Require device ownership secrets in Sync and let the Mobile preview recover
   from a lost first registration response by registering a new device ID.
+- Update Vite to 8.2.6 and both semver dependency lines to 6.3.2 and 7.8.6.
+  Align the desktop and core Pageant dependencies at 0.2.5.
 - Recover native startup from a stale PWA Service Worker cache without clearing
   saved connection profiles or host-key trust; retain browser offline support.
 - Update both Rust lockfiles to `crypto-bigint 0.7.6` for
