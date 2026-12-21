@@ -23,7 +23,11 @@ impl RateLimiter {
     /// Returns true if the request from `ip` is allowed under the current window.
     pub(crate) fn check(&self, ip: IpAddr) -> bool {
         let now = Instant::now();
-        let mut clients = self.clients.lock().expect("rate limiter mutex poisoned");
+        let mut clients = self.clients.lock().unwrap_or_else(|poisoned| {
+            tracing::error!("recovering rate limit counters after a panic");
+            self.clients.clear_poison();
+            poisoned.into_inner()
+        });
         // Opportunistically drop entries whose window has fully expired so the
         // map cannot grow unbounded across a large/rotating client-IP space.
         if clients.len() > EVICTION_THRESHOLD {
@@ -60,6 +64,17 @@ const EVICTION_THRESHOLD: usize = 1024;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn poisoned_limiter_keeps_the_current_window_and_recovers_once() {
+        let limiter = RateLimiter::new(1, Duration::from_secs(60));
+        let ip = IpAddr::from([203, 0, 113, 7]);
+        assert!(limiter.check(ip));
+        crate::tests::poison_lock(&limiter.clients);
+        assert!(!limiter.check(ip));
+        assert!(!limiter.clients.is_poisoned());
+        assert!(!limiter.check(ip));
+    }
 
     #[test]
     fn rate_limiter_allows_up_to_limit_then_blocks() {

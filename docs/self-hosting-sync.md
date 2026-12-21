@@ -72,6 +72,10 @@ ATLASTERM_SYNC_MAX_LEDGER_BYTES=67108864
   Invalid or zero values fail startup. Registration and push requests that
   exceed a configured ledger quota return `413 Payload Too Large` with
   `code: "ledger_quota_exceeded"` and roll back any in-memory mutation.
+- If a valid, authenticated request reaches the shared ledger after request
+  validation and its lock is poisoned by a panic, it returns
+  `503 Service Unavailable` with `code: "sync_store_unavailable"`. Restart the service after
+  investigating the originating panic.
 
 ## Docker
 
@@ -274,9 +278,13 @@ snapshot refreshes exceed operator expectations.
   is a development/evaluation escape hatch, not a supported Public Beta
   operating mode.
 - Use `/healthz` for liveness, `/readyz` for readiness, and `/metrics` for
-  operational telemetry; startup fails before serving traffic when the
-  configured JSON ledger directory cannot be prepared, and `/readyz` returns
-  `503` if configured JSON ledger storage becomes unwritable after startup.
+  operational telemetry. Startup fails before serving traffic when the
+  configured JSON ledger directory cannot be prepared. After startup,
+  `/readyz` returns `503` if the directory probe fails or the primary ledger,
+  `.tmp` or `.bak` exists but is not a readable, writable regular file.
+  Check permissions and file types before retrying. If the shared lock is
+  poisoned, investigate the panic and restart the service. This applies to
+  memory storage as well.
 - Keep sync and admin bearer tokens distinct; without a distinct
   `ATLASTERM_SYNC_ADMIN_TOKEN`, the admin snapshot route fails closed with
   `403 admin_token_required`.

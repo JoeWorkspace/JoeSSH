@@ -8,7 +8,7 @@ use std::{
     process::Command,
     sync::{
         atomic::{AtomicU64, Ordering},
-        Arc, Mutex,
+        Arc, Mutex, MutexGuard,
     },
     time::{Duration, Instant},
 };
@@ -184,12 +184,17 @@ impl SyncMetrics {
         metrics
     }
 
+    fn request_counters(&self) -> MutexGuard<'_, HashMap<HttpMetricKey, HttpMetricCounters>> {
+        self.http_requests.lock().unwrap_or_else(|poisoned| {
+            tracing::error!("recovering request counters after a panic");
+            self.http_requests.clear_poison();
+            poisoned.into_inner()
+        })
+    }
+
     fn record_request(&self, method: &Method, path: &str, status: StatusCode, duration: Duration) {
         let path = normalize_metric_path(path);
-        let mut http_requests = self
-            .http_requests
-            .lock()
-            .expect("sync metrics mutex poisoned");
+        let mut http_requests = self.request_counters();
         let key = HttpMetricKey {
             method: method.as_str().into(),
             path: path.into(),
@@ -214,9 +219,7 @@ impl SyncMetrics {
         ];
 
         let mut http_requests: Vec<_> = self
-            .http_requests
-            .lock()
-            .expect("sync metrics mutex poisoned")
+            .request_counters()
             .iter()
             .map(|(key, counters)| (key.clone(), counters.clone()))
             .collect();
@@ -505,6 +508,10 @@ fn app_with_config(config: SyncConfig) -> Router {
 }
 
 fn try_app_with_config(config: SyncConfig) -> anyhow::Result<Router> {
+    Ok(build_router(build_state(&config)?, &config))
+}
+
+fn build_state(config: &SyncConfig) -> anyhow::Result<Arc<AppState>> {
     let storage_lock = acquire_storage_lock(config.storage_path.as_deref())?;
     let loaded_store = load_store(
         config.storage_path.as_deref(),
@@ -513,7 +520,7 @@ fn try_app_with_config(config: SyncConfig) -> anyhow::Result<Router> {
     )?;
     let rate_limit = (config.rate_limit_per_second > 0)
         .then(|| RateLimiter::new(config.rate_limit_per_second, Duration::from_secs(1)));
-    let state = Arc::new(AppState {
+    Ok(Arc::new(AppState {
         auth_token: config.auth_token.clone(),
         admin_token: config.admin_token.clone(),
         metrics_token: config.metrics_token.clone(),
@@ -530,13 +537,15 @@ fn try_app_with_config(config: SyncConfig) -> anyhow::Result<Router> {
         max_pull_changes: config.max_pull_changes,
         max_stored_changes: config.max_stored_changes,
         max_ledger_bytes: config.max_ledger_bytes,
-    });
+    }))
+}
 
+fn build_router(state: Arc<AppState>, config: &SyncConfig) -> Router {
     let sync_routes = Router::new()
         .route("/v1/devices/register", post(register_device))
         .route("/v1/sync/push", post(push_changes))
         .route("/v1/sync/pull", get(pull_changes))
-        .layer(cors_layer(&config))
+        .layer(cors_layer(config))
         .layer(middleware::from_fn_with_state(
             state.clone(),
             require_sync_authorization,
@@ -544,7 +553,7 @@ fn try_app_with_config(config: SyncConfig) -> anyhow::Result<Router> {
 
     let admin_routes = Router::new()
         .route("/v1/admin/snapshot", get(admin_snapshot))
-        .layer(cors_layer(&config))
+        .layer(cors_layer(config))
         .layer(middleware::from_fn_with_state(
             state.clone(),
             require_admin_authorization,
@@ -559,7 +568,7 @@ fn try_app_with_config(config: SyncConfig) -> anyhow::Result<Router> {
                 require_metrics_authorization,
             ));
 
-    Ok(Router::new()
+    Router::new()
         .route("/healthz", get(healthz))
         .route("/readyz", get(readyz))
         .merge(metrics_routes)
@@ -590,7 +599,7 @@ fn try_app_with_config(config: SyncConfig) -> anyhow::Result<Router> {
             state.clone(),
             record_http_metrics,
         ))
-        .with_state(state))
+        .with_state(state)
 }
 
 fn acquire_storage_lock(path: Option<&Path>) -> anyhow::Result<Option<StorageLock>> {
@@ -1253,6 +1262,20 @@ fn ledger_quota_error_response() -> Response {
         .into_response()
 }
 
+fn lock_sync_store(store: &Mutex<SyncStore>) -> Result<MutexGuard<'_, SyncStore>, Response> {
+    store.lock().map_err(|_| {
+        tracing::error!("sync store mutex poisoned; refusing requests until restart");
+        (
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(ErrorResponse {
+                code: "sync_store_unavailable",
+                message: "sync store is temporarily unavailable; restart the service",
+            }),
+        )
+            .into_response()
+    })
+}
+
 fn store_exceeds_ledger_byte_limit(
     store: &SyncStore,
     max_ledger_bytes: u64,
@@ -1271,7 +1294,10 @@ async fn healthz(State(state): State<Arc<AppState>>) -> Json<HealthResponse> {
 
 async fn metrics(State(state): State<Arc<AppState>>) -> Response {
     let store_metrics = {
-        let store = state.store.lock().expect("sync store mutex poisoned");
+        let store = match lock_sync_store(&state.store) {
+            Ok(store) => store,
+            Err(response) => return response,
+        };
         StoreMetricsSnapshot::from(&*store)
     };
     let body = state.metrics.render_prometheus(store_metrics);
@@ -1287,6 +1313,9 @@ async fn metrics(State(state): State<Arc<AppState>>) -> Response {
 }
 
 async fn readyz(State(state): State<Arc<AppState>>) -> Response {
+    if let Err(response) = lock_sync_store(&state.store) {
+        return response;
+    }
     let checked_at = OffsetDateTime::now_utc();
     match storage_readiness(state.storage_path.as_deref()) {
         Ok(storage) => (
@@ -1330,36 +1359,51 @@ fn storage_readiness(path: Option<&Path>) -> anyhow::Result<StorageReadiness> {
         });
     };
 
+    // A writable directory can still contain a blocked ledger or recovery file.
+    // Never create, truncate or rename any of the real files during a probe.
+    for target in [
+        path,
+        &path.with_extension("tmp"),
+        &path.with_extension("bak"),
+    ] {
+        match check_ledger_target(target) {
+            Ok(()) => {}
+            // A new store has no ledger yet. A concurrent commit can also move
+            // a file between the metadata check and the non-truncating open.
+            Err(error) if error.kind() == ErrorKind::NotFound => {}
+            Err(error) => {
+                return Err(error).with_context(|| {
+                    format!("could not access sync storage target {}", target.display())
+                })
+            }
+        }
+    }
     let parent = path
         .parent()
         .filter(|parent| !parent.as_os_str().is_empty())
         .unwrap_or_else(|| Path::new("."));
-    fs::create_dir_all(parent).with_context(|| {
-        format!(
-            "failed to create sync storage readiness directory {}",
-            parent.display()
-        )
-    })?;
-
     let probe_path = parent.join(format!(".joessh-sync-readyz-{}.tmp", Uuid::new_v4()));
-    fs::write(&probe_path, b"ready").with_context(|| {
-        format!(
-            "failed to write sync storage readiness probe at {}",
-            probe_path.display()
-        )
-    })?;
-    fs::remove_file(&probe_path).with_context(|| {
-        format!(
-            "failed to remove sync storage readiness probe at {}",
-            probe_path.display()
-        )
-    })?;
+    let mut probe =
+        fs::File::create_new(&probe_path).context("could not create readiness probe")?;
+    let write_result = probe.write_all(b"ready");
+    drop(probe);
+    fs::remove_file(&probe_path).context("could not remove readiness probe")?;
+    write_result.context("could not write readiness probe")?;
 
     Ok(StorageReadiness {
         mode: "json_ledger",
         writable: true,
         message: "configured sync storage is writable",
     })
+}
+
+fn check_ledger_target(path: &Path) -> std::io::Result<()> {
+    let metadata = fs::symlink_metadata(path)?;
+    if !metadata.is_file() || metadata.permissions().readonly() {
+        return Err(std::io::Error::other("expected a writable regular file"));
+    }
+    fs::OpenOptions::new().read(true).write(true).open(path)?;
+    Ok(())
 }
 
 async fn register_device(
@@ -1373,7 +1417,10 @@ async fn register_device(
     let device_id = request.device_id.unwrap_or_else(Uuid::new_v4);
     let server_time = OffsetDateTime::now_utc();
 
-    let mut store = state.store.lock().expect("sync store mutex poisoned");
+    let mut store = match lock_sync_store(&state.store) {
+        Ok(store) => store,
+        Err(response) => return response,
+    };
     let previous_store = store.clone();
 
     // A device that already exists may only be refreshed by a caller holding
@@ -1469,10 +1516,13 @@ async fn register_device(
     .into_response()
 }
 
-async fn admin_snapshot(State(state): State<Arc<AppState>>) -> Json<AdminDashboardSnapshot> {
-    let store = state.store.lock().expect("sync store mutex poisoned");
+async fn admin_snapshot(State(state): State<Arc<AppState>>) -> Response {
+    let store = match lock_sync_store(&state.store) {
+        Ok(store) => store,
+        Err(response) => return response,
+    };
 
-    Json(store.admin_snapshot())
+    Json(store.admin_snapshot()).into_response()
 }
 
 async fn push_changes(
@@ -1503,7 +1553,10 @@ async fn push_changes(
         Err(error) => return (StatusCode::BAD_REQUEST, Json(error)).into_response(),
     };
 
-    let mut store = state.store.lock().expect("sync store mutex poisoned");
+    let mut store = match lock_sync_store(&state.store) {
+        Ok(store) => store,
+        Err(response) => return response,
+    };
 
     if !store.is_registered_device(request.device_id) {
         return (
@@ -1645,7 +1698,10 @@ async fn pull_changes(
         Err(error) => return (StatusCode::BAD_REQUEST, Json(error)).into_response(),
     };
 
-    let store = state.store.lock().expect("sync store mutex poisoned");
+    let store = match lock_sync_store(&state.store) {
+        Ok(store) => store,
+        Err(response) => return response,
+    };
 
     if !store.is_registered_device(query.device_id) {
         return (
@@ -2349,6 +2405,128 @@ mod tests {
         assert!(check_bind_safety(&addr, &SyncConfig::default()).is_ok());
     }
 
+    pub(super) fn poison_lock<T>(lock: &Mutex<T>) {
+        let _ = std::panic::catch_unwind(|| {
+            let _guard = lock.lock().unwrap();
+            panic!("simulate a panic while holding the lock");
+        });
+        assert!(lock.is_poisoned());
+    }
+
+    #[test]
+    fn poisoned_store_lock_returns_service_unavailable() {
+        let store = Mutex::new(SyncStore::default());
+        poison_lock(&store);
+        let response = lock_sync_store(&store).err().expect("must fail closed");
+        assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+        assert!(store.is_poisoned());
+    }
+
+    #[test]
+    fn poisoned_metrics_recover_once_and_keep_counters() {
+        let metrics = SyncMetrics::default();
+        let record =
+            || metrics.record_request(&Method::GET, "/healthz", StatusCode::OK, Duration::ZERO);
+        record();
+        poison_lock(&metrics.http_requests);
+        record();
+        assert!(!metrics.http_requests.is_poisoned());
+        poison_lock(&metrics.http_requests);
+        let rendered = metrics.render_prometheus(StoreMetricsSnapshot::default());
+        assert!(!metrics.http_requests.is_poisoned());
+        assert!(rendered.contains(
+            r#"joessh_sync_http_requests_total{method="GET",path="/healthz",status="200"} 2"#
+        ));
+    }
+
+    fn poisoned_store_router() -> Router {
+        let config = SyncConfig {
+            admin_token: Some("admin-token".into()),
+            metrics_token: Some("metrics-token".into()),
+            ..SyncConfig::default()
+        };
+        let state = build_state(&config).unwrap();
+        poison_lock(&state.store);
+        build_router(state, &config)
+    }
+
+    #[tokio::test]
+    async fn poisoned_store_routes_fail_closed_with_stable_error_code() {
+        let app = poisoned_store_router();
+        let health = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/healthz")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(health.status(), StatusCode::OK);
+        let unauthorized = metrics_response_for(&app, None).await;
+        assert_eq!(unauthorized.status(), StatusCode::UNAUTHORIZED);
+        let device_id = Uuid::new_v4();
+        let requests = [
+            Request::builder()
+                .uri("/readyz")
+                .body(Body::empty())
+                .unwrap(),
+            Request::builder()
+                .method("POST")
+                .uri("/v1/devices/register")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    json!({"platform":"desktop","app_version":"0.1.0"}).to_string(),
+                ))
+                .unwrap(),
+            Request::builder()
+                .method("POST")
+                .uri("/v1/sync/push")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    json!({
+                        "device_id": device_id,
+                        "device_secret": "secret",
+                        "base_cursor": "0",
+                        "changes": [{
+                            "id": Uuid::new_v4(),
+                            "entity_type": "profile",
+                            "entity_id": "device-1",
+                            "operation": "update",
+                            "payload": {},
+                            "client_time": rfc3339_now()
+                        }]
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+            Request::builder()
+                .uri(format!("/v1/sync/pull?device_id={device_id}"))
+                .body(Body::empty())
+                .unwrap(),
+            Request::builder()
+                .uri("/v1/admin/snapshot")
+                .header(header::AUTHORIZATION, "Bearer admin-token")
+                .body(Body::empty())
+                .unwrap(),
+            Request::builder()
+                .uri("/metrics")
+                .header(header::AUTHORIZATION, "Bearer metrics-token")
+                .body(Body::empty())
+                .unwrap(),
+        ];
+
+        for request in requests {
+            let response = app.clone().oneshot(request).await.unwrap();
+            assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+            assert_eq!(
+                to_json(response.into_body()).await["code"],
+                "sync_store_unavailable"
+            );
+        }
+    }
+
     #[test]
     fn bind_safety_allows_non_loopback_with_token_and_durable_storage() {
         let addr: SocketAddr = "0.0.0.0:4100".parse().unwrap();
@@ -2510,6 +2688,82 @@ mod tests {
         assert_eq!(body["storage"]["mode"], "json_ledger");
         assert_eq!(body["storage"]["writable"], true);
         let _ = fs::remove_file(storage_path);
+    }
+
+    async fn assert_ledger_readiness(app: &Router, ready: bool) {
+        let response = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/readyz")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let expected = if ready {
+            StatusCode::OK
+        } else {
+            StatusCode::SERVICE_UNAVAILABLE
+        };
+        assert_eq!(response.status(), expected);
+        let body = to_json(response.into_body()).await;
+        assert_eq!(body["ok"], ready);
+        assert_eq!(body["storage"]["mode"], "json_ledger");
+        assert_eq!(body["storage"]["writable"], ready);
+        assert!(!body.to_string().contains("atlasterm-sync-readyz-"));
+    }
+
+    #[tokio::test]
+    async fn readyz_rejects_blocked_ledger_paths_and_recovers_without_modifying_files() {
+        let path = test_storage_path("readyz-blocked");
+        let app = app_with_config(storage_config(path.clone()));
+        fs::create_dir(&path).unwrap();
+        assert_ledger_readiness(&app, false).await;
+        fs::remove_dir(&path).unwrap();
+        assert_ledger_readiness(&app, true).await;
+        assert!(!path.exists());
+
+        register_test_device(&app, "Test device").await;
+        let original = fs::read(&path).unwrap();
+        for extension in ["tmp", "bak"] {
+            let sibling = path.with_extension(extension);
+            fs::create_dir(&sibling).unwrap();
+            assert_ledger_readiness(&app, false).await;
+            fs::remove_dir(&sibling).unwrap();
+            assert_ledger_readiness(&app, true).await;
+            assert_eq!(fs::read(&path).unwrap(), original);
+        }
+        let backup = path.with_extension("bak");
+        let temp = path.with_extension("tmp");
+        fs::write(&backup, b"previous ledger").unwrap();
+        fs::write(&temp, b"interrupted write").unwrap();
+        assert_ledger_readiness(&app, true).await;
+        assert_eq!(fs::read(&path).unwrap(), original);
+        assert_eq!(fs::read(&backup).unwrap(), b"previous ledger");
+        assert_eq!(fs::read(&temp).unwrap(), b"interrupted write");
+        register_test_device(&app, "Second device").await;
+        assert!(!backup.exists() && !temp.exists());
+        let persisted: SyncStore = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        assert_eq!(persisted.devices.len(), 2);
+        fs::remove_file(path).unwrap();
+    }
+
+    #[tokio::test]
+    async fn readyz_detects_read_only_ledger_after_startup() {
+        let path = test_storage_path("readyz-read-only");
+        let app = app_with_config(storage_config(path.clone()));
+        register_test_device(&app, "Test device").await;
+        let original = fs::read(&path).unwrap();
+        let permissions = fs::metadata(&path).unwrap().permissions();
+        let mut read_only = permissions.clone();
+        read_only.set_readonly(true);
+        fs::set_permissions(&path, read_only).unwrap();
+        assert_ledger_readiness(&app, false).await;
+        fs::set_permissions(&path, permissions).unwrap();
+        assert_ledger_readiness(&app, true).await;
+        assert_eq!(fs::read(&path).unwrap(), original);
+        fs::remove_file(path).unwrap();
     }
 
     #[tokio::test]

@@ -110,16 +110,29 @@ const checks = [
     pattern: "StatusCode::PAYLOAD_TOO_LARGE",
   },
   {
+    label: "Rust source fails closed when the shared store lock is poisoned",
+    source: source,
+    pattern:
+      /fn lock_sync_store\(store: &Mutex<SyncStore>\)[\s\S]*StatusCode::SERVICE_UNAVAILABLE[\s\S]*sync_store_unavailable/,
+  },
+  {
     label: "Rust source probes JSON ledger storage in readiness",
     source: source,
     pattern:
-      /async fn readyz[\s\S]*storage_readiness\(state\.storage_path\.as_deref\(\)\)[\s\S]*fn storage_readiness[\s\S]*\.joessh-sync-readyz-[\s\S]*configured sync storage is writable/,
+      /async fn readyz[\s\S]*lock_sync_store\(&state\.store\)[\s\S]*storage_readiness\(state\.storage_path\.as_deref\(\)\)[\s\S]*fn storage_readiness[\s\S]*check_ledger_target\(target\)[\s\S]*\.joessh-sync-readyz-[\s\S]*configured sync storage is writable/,
+  },
+  {
+    label:
+      "Rust source routes every store-backed endpoint through the poison guard",
+    source: source,
+    pattern:
+      /async fn metrics[\s\S]*lock_sync_store\(&state\.store\)[\s\S]*async fn readyz[\s\S]*lock_sync_store\(&state\.store\)[\s\S]*async fn register_device[\s\S]*lock_sync_store\(&state\.store\)[\s\S]*async fn admin_snapshot[\s\S]*lock_sync_store\(&state\.store\)[\s\S]*async fn push_changes[\s\S]*lock_sync_store\(&state\.store\)[\s\S]*async fn pull_changes[\s\S]*lock_sync_store\(&state\.store\)/,
   },
   {
     label: "Rust source includes documented sync and admin error codes",
     source: source,
     pattern:
-      /(?=[\s\S]*missing_authorization)(?=[\s\S]*invalid_authorization)(?=[\s\S]*admin_forbidden)(?=[\s\S]*admin_token_required)(?=[\s\S]*metrics_forbidden)(?=[\s\S]*invalid_sync_request)(?=[\s\S]*empty_change_set)(?=[\s\S]*unknown_device)(?=[\s\S]*invalid_cursor)(?=[\s\S]*storage_unavailable)(?=[\s\S]*ledger_quota_exceeded)/,
+      /(?=[\s\S]*missing_authorization)(?=[\s\S]*invalid_authorization)(?=[\s\S]*admin_forbidden)(?=[\s\S]*admin_token_required)(?=[\s\S]*metrics_forbidden)(?=[\s\S]*invalid_sync_request)(?=[\s\S]*empty_change_set)(?=[\s\S]*unknown_device)(?=[\s\S]*invalid_cursor)(?=[\s\S]*storage_unavailable)(?=[\s\S]*sync_store_unavailable)(?=[\s\S]*ledger_quota_exceeded)/,
   },
   {
     label:
@@ -300,7 +313,7 @@ const checks = [
     label: "Rust source covers readiness storage modes and failures",
     source: source,
     pattern:
-      /readyz_reports_memory_storage_ready[\s\S]*readyz_reports_json_ledger_storage_ready[\s\S]*storage_path_rejects_unusable_ledger_parent_before_serving/,
+      /poisoned_store_routes_fail_closed_with_stable_error_code[\s\S]*readyz_reports_memory_storage_ready[\s\S]*readyz_reports_json_ledger_storage_ready[\s\S]*readyz_rejects_blocked_ledger_paths_and_recovers_without_modifying_files[\s\S]*readyz_detects_read_only_ledger_after_startup[\s\S]*storage_path_rejects_unusable_ledger_parent_before_serving/,
   },
   {
     label: "Rust source covers loaded ledger normalization with a test",
@@ -385,7 +398,7 @@ const checks = [
     label: "Docs show public readiness endpoint and storage failure response",
     source: docs,
     pattern:
-      /`GET \/readyz`[\s\S]*?Status:\s*`200 OK`[\s\S]*?Startup fails before serving traffic[\s\S]*?`503 Service Unavailable`[\s\S]*?configured JSON ledger storage cannot be probed/,
+      /`GET \/readyz`[\s\S]*?Status:\s*`200 OK`[\s\S]*?Startup fails before serving traffic[\s\S]*?primary ledger, `\.tmp` and `\.bak`[\s\S]*?configured JSON ledger storage cannot be probed[\s\S]*?`503 Service Unavailable`[\s\S]*?`storage\.writable: false`[\s\S]*?poisoned ledger lock[\s\S]*?sync_store_unavailable/,
   },
   {
     label: "Docs show register endpoint and 200 response",
@@ -494,6 +507,12 @@ const checks = [
     source: docs,
     pattern:
       /`503 Service Unavailable` with\s+`code: "storage_unavailable"`[\s\S]*same change ID can be retried/,
+  },
+  {
+    label: "Docs include poisoned store error contract",
+    source: docs,
+    pattern:
+      /valid, authenticated request[\s\S]*shared ledger[\s\S]*`503 Service[\s\S]*sync_store_unavailable/,
   },
   {
     label: "Docs include ledger quota error contract",
@@ -661,6 +680,12 @@ const checks = [
     source: selfHosting,
     pattern:
       /ATLASTERM_SYNC_MAX_PUSH_CHANGES[\s\S]*ATLASTERM_SYNC_MAX_STORED_CHANGES[\s\S]*ATLASTERM_SYNC_MAX_LEDGER_BYTES[\s\S]*`413 Payload Too Large`[\s\S]*ledger_quota_exceeded/,
+  },
+  {
+    label: "Self-hosting docs include poisoned store recovery contract",
+    source: selfHosting,
+    pattern:
+      /valid, authenticated request[\s\S]*sync_store_unavailable[\s\S]*Restart the service[\s\S]*\/readyz` returns[\s\S]*shared lock[\s\S]*poisoned/,
   },
   {
     label: "Sync Dockerfile builds the release binary with Cargo.lock",
