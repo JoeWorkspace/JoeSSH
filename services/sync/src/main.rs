@@ -49,7 +49,8 @@ const AUDIT_LOG_RETENTION: usize = 10_000;
 const MAX_SYNC_APP_VERSION_CHARS: usize = 64;
 const MAX_SYNC_DISPLAY_NAME_CHARS: usize = 128;
 const MAX_SYNC_ENTITY_TOKEN_CHARS: usize = 128;
-const PROCESSED_ID_RETENTION: u64 = 100_000;
+#[cfg(test)]
+const PROCESSED_ID_TEST_SIZE: usize = 100_000;
 const SYNC_LEDGER_SCHEMA_VERSION: u32 = 1;
 
 /// Upper bound on distinct `(method, path, status)` metric label sets. Unknown
@@ -355,6 +356,10 @@ struct SyncStore {
     latest_sequence: u64,
     #[serde(default)]
     audit_log: Vec<StoredAuditEvent>,
+    /// Latest sequence by entity, used to reject stale-base writes without
+    /// scanning the complete ledger for every incoming change.
+    #[serde(skip)]
+    entity_latest_sequences: HashMap<String, HashMap<String, u64>>,
 }
 
 impl Default for SyncStore {
@@ -366,6 +371,7 @@ impl Default for SyncStore {
             changes: Vec::new(),
             latest_sequence: 0,
             audit_log: Vec::new(),
+            entity_latest_sequences: HashMap::new(),
         }
     }
 }
@@ -1157,21 +1163,27 @@ fn normalize_loaded_store(
         "sync storage ledger contains more changes than ATLASTERM_SYNC_MAX_STORED_CHANGES"
     );
 
+    store.processed_change_ids.clear();
+    store.entity_latest_sequences.clear();
+
     for change in &mut store.changes {
         store.latest_sequence = store.latest_sequence.max(change.sequence);
         change.cursor = cursor_from_sequence(change.sequence);
         store.processed_change_ids.insert(change.id);
+        store
+            .entity_latest_sequences
+            .entry(change.entity_type.clone())
+            .or_default()
+            .entry(change.entity_id.clone())
+            .and_modify(|sequence| *sequence = (*sequence).max(change.sequence))
+            .or_insert(change.sequence);
     }
     store.prune_audit_log();
 
     Ok(store)
 }
 
-fn persist_store(
-    path: Option<&Path>,
-    store: &SyncStore,
-    max_ledger_bytes: u64,
-) -> anyhow::Result<()> {
+fn persist_store(path: Option<&Path>, bytes: &[u8], max_ledger_bytes: u64) -> anyhow::Result<()> {
     let Some(path) = path else {
         return Ok(());
     };
@@ -1190,9 +1202,6 @@ fn persist_store(
 
     let temp_path = path.with_extension("tmp");
     let backup_path = path.with_extension("bak");
-    let mut persisted_store = store.clone();
-    persisted_store.schema_version = SYNC_LEDGER_SCHEMA_VERSION;
-    let bytes = serialize_store_for_persistence(&persisted_store)?;
     anyhow::ensure!(
         bytes.len() as u64 <= max_ledger_bytes,
         "sync storage ledger exceeds ATLASTERM_SYNC_MAX_LEDGER_BYTES"
@@ -1235,7 +1244,9 @@ fn persist_store(
 }
 
 fn serialize_store_for_persistence(store: &SyncStore) -> anyhow::Result<Vec<u8>> {
-    serde_json::to_vec_pretty(store).context("failed to serialize sync storage ledger")
+    let mut persisted_store = store.clone();
+    persisted_store.schema_version = SYNC_LEDGER_SCHEMA_VERSION;
+    serde_json::to_vec_pretty(&persisted_store).context("failed to serialize sync storage ledger")
 }
 
 fn storage_error_response(error: anyhow::Error) -> Response {
@@ -1274,13 +1285,6 @@ fn lock_sync_store(store: &Mutex<SyncStore>) -> Result<MutexGuard<'_, SyncStore>
         )
             .into_response()
     })
-}
-
-fn store_exceeds_ledger_byte_limit(
-    store: &SyncStore,
-    max_ledger_bytes: u64,
-) -> anyhow::Result<bool> {
-    Ok(serialize_store_for_persistence(store)?.len() as u64 > max_ledger_bytes)
 }
 
 async fn healthz(State(state): State<Arc<AppState>>) -> Json<HealthResponse> {
@@ -1478,12 +1482,8 @@ async fn register_device(
         time: server_time,
     });
 
-    match store_exceeds_ledger_byte_limit(&store, state.max_ledger_bytes) {
-        Ok(true) => {
-            *store = previous_store;
-            return ledger_quota_error_response();
-        }
-        Ok(false) => {}
+    let persisted_bytes = match serialize_store_for_persistence(&store) {
+        Ok(bytes) => bytes,
         Err(error) => {
             *store = previous_store;
             state
@@ -1492,11 +1492,15 @@ async fn register_device(
                 .fetch_add(1, Ordering::Relaxed);
             return storage_error_response(error);
         }
+    };
+    if persisted_bytes.len() as u64 > state.max_ledger_bytes {
+        *store = previous_store;
+        return ledger_quota_error_response();
     }
 
     if let Err(error) = persist_store(
         state.storage_path.as_deref(),
-        &store,
+        &persisted_bytes,
         state.max_ledger_bytes,
     ) {
         *store = previous_store;
@@ -1595,22 +1599,22 @@ async fn push_changes(
             .into_response();
     }
 
-    let existing_changes = store.changes.clone();
     let mut previous_store: Option<SyncStore> = None;
     let mut accepted = 0;
     let mut conflicts = Vec::new();
+    let existing_latest_sequence = store.latest_sequence;
 
     for change in request.changes {
         if store.processed_change_ids.contains(&change.id) {
             continue;
         }
 
-        if existing_changes.iter().any(|stored| {
-            stored.sequence > base_sequence
-                && stored.entity_type == change.entity_type
-                && stored.entity_id == change.entity_id
-                && stored.id != change.id
-        }) {
+        if store.entity_changed_after(
+            &change.entity_type,
+            &change.entity_id,
+            base_sequence,
+            existing_latest_sequence,
+        ) {
             conflicts.push(SyncConflict {
                 entity_type: change.entity_type,
                 entity_id: change.entity_id,
@@ -1637,14 +1641,8 @@ async fn push_changes(
     let sync_cursor = store.current_cursor();
 
     if accepted > 0 {
-        match store_exceeds_ledger_byte_limit(&store, state.max_ledger_bytes) {
-            Ok(true) => {
-                if let Some(previous) = previous_store {
-                    *store = previous;
-                }
-                return ledger_quota_error_response();
-            }
-            Ok(false) => {}
+        let persisted_bytes = match serialize_store_for_persistence(&store) {
+            Ok(bytes) => bytes,
             Err(error) => {
                 if let Some(previous) = previous_store {
                     *store = previous;
@@ -1655,11 +1653,17 @@ async fn push_changes(
                     .fetch_add(1, Ordering::Relaxed);
                 return storage_error_response(error);
             }
+        };
+        if persisted_bytes.len() as u64 > state.max_ledger_bytes {
+            if let Some(previous) = previous_store {
+                *store = previous;
+            }
+            return ledger_quota_error_response();
         }
 
         if let Err(error) = persist_store(
             state.storage_path.as_deref(),
-            &store,
+            &persisted_bytes,
             state.max_ledger_bytes,
         ) {
             if let Some(previous) = previous_store {
@@ -1814,11 +1818,30 @@ impl SyncStore {
         digest_matches_secret(&record.secret_digest, secret.unwrap_or_default())
     }
 
+    fn entity_changed_after(
+        &self,
+        entity_type: &str,
+        entity_id: &str,
+        base_sequence: u64,
+        existing_latest_sequence: u64,
+    ) -> bool {
+        self.entity_latest_sequences
+            .get(entity_type)
+            .and_then(|entities| entities.get(entity_id))
+            .is_some_and(|latest_sequence| {
+                *latest_sequence > base_sequence && *latest_sequence <= existing_latest_sequence
+            })
+    }
+
     fn accept_change(&mut self, device_id: Uuid, change: SyncChange) {
         self.latest_sequence += 1;
         let cursor = cursor_from_sequence(self.latest_sequence);
 
         self.processed_change_ids.insert(change.id);
+        self.entity_latest_sequences
+            .entry(change.entity_type.clone())
+            .or_default()
+            .insert(change.entity_id.clone(), self.latest_sequence);
         self.changes.push(StoredChange {
             sequence: self.latest_sequence,
             cursor,
@@ -1831,24 +1854,6 @@ impl SyncStore {
             client_time: change.client_time,
             server_time: OffsetDateTime::now_utc(),
         });
-        self.prune_processed_ids();
-    }
-
-    fn prune_processed_ids(&mut self) {
-        if self.latest_sequence <= PROCESSED_ID_RETENTION {
-            return;
-        }
-
-        let recent_ids: HashSet<Uuid> = self
-            .changes
-            .iter()
-            .rev()
-            .take(PROCESSED_ID_RETENTION as usize)
-            .map(|change| change.id)
-            .collect();
-
-        self.processed_change_ids
-            .retain(|id| recent_ids.contains(id));
     }
 
     fn current_cursor(&self) -> String {
@@ -3436,6 +3441,44 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn ordered_same_entity_changes_in_one_push_are_accepted() {
+        let app = app();
+        let device_id = register_test_device(&app, "Desktop Workstation").await;
+        let response = post_push(
+            &app,
+            json!({
+                "device_id": device_id,
+                "base_cursor": "0",
+                "changes": [
+                    {
+                        "id": Uuid::new_v4(),
+                        "entity_type": "profile",
+                        "entity_id": "prod-edge-01",
+                        "operation": "update",
+                        "payload": { "encrypted_blob": "ciphertext-1" },
+                        "client_time": rfc3339_now()
+                    },
+                    {
+                        "id": Uuid::new_v4(),
+                        "entity_type": "profile",
+                        "entity_id": "prod-edge-01",
+                        "operation": "update",
+                        "payload": { "encrypted_blob": "ciphertext-2" },
+                        "client_time": rfc3339_now()
+                    }
+                ]
+            }),
+        )
+        .await;
+
+        assert_eq!(response.status(), StatusCode::ACCEPTED);
+        let body = to_json(response.into_body()).await;
+        assert_eq!(body["accepted"], 2);
+        assert_eq!(body["sync_cursor"], "server-2");
+        assert!(body["conflicts"].as_array().unwrap().is_empty());
+    }
+
+    #[tokio::test]
     async fn push_rejects_future_base_cursor_without_mutating_state() {
         let app = app();
         let device_id = register_test_device(&app, "Desktop Workstation").await;
@@ -4191,6 +4234,7 @@ mod tests {
                 ],
                 latest_sequence: 2,
                 audit_log: Vec::new(),
+                entity_latest_sequences: HashMap::new(),
             })
             .unwrap(),
         )
@@ -4460,6 +4504,7 @@ mod tests {
                 }],
                 latest_sequence: 0,
                 audit_log: Vec::new(),
+                entity_latest_sequences: HashMap::new(),
             },
             10,
         )
@@ -4469,11 +4514,13 @@ mod tests {
         assert_eq!(store.current_cursor(), "server-7");
         assert_eq!(store.changes[0].cursor, "server-7");
         assert!(store.processed_change_ids.contains(&change_id));
+        assert!(store.entity_changed_after("profile", "prod-edge-01", 0, 7));
+        assert!(!store.entity_changed_after("profile", "prod-edge-01", 7, 7));
         assert_eq!(store.admin_snapshot().devices[0].cursor, "server-7");
     }
 
     #[test]
-    fn accept_change_prunes_processed_change_ids_without_trimming_changes() {
+    fn accept_change_retains_ids_for_all_stored_changes() {
         let device_id = Uuid::new_v4();
         let now = OffsetDateTime::now_utc();
         let first_change_id = Uuid::new_v4();
@@ -4500,8 +4547,8 @@ mod tests {
             },
         );
 
-        for index in 1..=PROCESSED_ID_RETENTION {
-            let change_id = if index == PROCESSED_ID_RETENTION {
+        for index in 1..=PROCESSED_ID_TEST_SIZE {
+            let change_id = if index == PROCESSED_ID_TEST_SIZE {
                 retained_change_id
             } else {
                 Uuid::new_v4()
@@ -4519,13 +4566,10 @@ mod tests {
             );
         }
 
-        assert_eq!(store.changes.len(), PROCESSED_ID_RETENTION as usize + 1);
-        assert!(!store.processed_change_ids.contains(&first_change_id));
+        assert_eq!(store.changes.len(), PROCESSED_ID_TEST_SIZE + 1);
+        assert!(store.processed_change_ids.contains(&first_change_id));
         assert!(store.processed_change_ids.contains(&retained_change_id));
-        assert_eq!(
-            store.processed_change_ids.len(),
-            PROCESSED_ID_RETENTION as usize
-        );
+        assert_eq!(store.processed_change_ids.len(), PROCESSED_ID_TEST_SIZE + 1);
     }
 
     #[test]
@@ -4543,7 +4587,8 @@ mod tests {
                 time: now + time::Duration::seconds(index as i64),
             });
         }
-        persist_store(Some(storage_path.as_path()), &store, u64::MAX).unwrap();
+        let persisted_bytes = serialize_store_for_persistence(&store).unwrap();
+        persist_store(Some(storage_path.as_path()), &persisted_bytes, u64::MAX).unwrap();
 
         let persisted_ledger: Value =
             serde_json::from_slice(&fs::read(&storage_path).unwrap()).unwrap();

@@ -28,10 +28,23 @@ impl RateLimiter {
             self.clients.clear_poison();
             poisoned.into_inner()
         });
-        // Opportunistically drop entries whose window has fully expired so the
-        // map cannot grow unbounded across a large/rotating client-IP space.
-        if clients.len() > EVICTION_THRESHOLD {
+        // Prune before admitting a new client once the map reaches its cap.
+        // Expired entries are reclaimed first. If all clients are still active,
+        // evict the entry with the oldest window so rotating IPs cannot make
+        // this map grow without bound.
+        if !clients.contains_key(&ip) && clients.len() >= EVICTION_THRESHOLD {
             clients.retain(|_, (start, _)| now.duration_since(*start) < self.window);
+            while clients.len() >= EVICTION_THRESHOLD {
+                let oldest = clients
+                    .iter()
+                    .min_by_key(|(_, (start, _))| *start)
+                    .map(|(client, _)| *client);
+                if let Some(client) = oldest {
+                    clients.remove(&client);
+                } else {
+                    break;
+                }
+            }
         }
         let entry = clients.entry(ip).or_insert((now, 0));
         if now.duration_since(entry.0) >= self.window {
@@ -103,6 +116,19 @@ mod tests {
         assert!(!limiter.check(ip));
         std::thread::sleep(Duration::from_millis(3));
         assert!(limiter.check(ip));
+    }
+
+    #[test]
+    fn rate_limiter_caps_active_client_entries() {
+        let limiter = RateLimiter::new(10, Duration::from_secs(60));
+        let window_start = Instant::now();
+        for i in 0..EVICTION_THRESHOLD {
+            let ip = IpAddr::from(std::net::Ipv4Addr::from(0x0a00_0000 + i as u32));
+            limiter.track_client_for_test(ip, window_start, 1);
+        }
+        let fresh = IpAddr::from(std::net::Ipv4Addr::new(203, 0, 113, 9));
+        assert!(limiter.check(fresh));
+        assert_eq!(limiter.tracked_clients(), EVICTION_THRESHOLD);
     }
 
     #[test]

@@ -225,32 +225,32 @@ const checks = [
       "Rust source writes the current ledger schema version on persistence",
     source: source,
     pattern:
-      /let mut persisted_store = store\.clone\(\);[\s\S]*persisted_store\.schema_version = SYNC_LEDGER_SCHEMA_VERSION[\s\S]*serialize_store_for_persistence\(&persisted_store\)/,
+      /let mut persisted_store = store\.clone\(\);[\s\S]*persisted_store\.schema_version = SYNC_LEDGER_SCHEMA_VERSION[\s\S]*serde_json::to_vec_pretty\(&persisted_store\)/,
   },
   {
     label: "Rust source persists register and accepted push mutations",
     source: source,
     pattern:
-      /async fn register_device[\s\S]*persist_store\(\s*state\.storage_path\.as_deref\(\),\s*&store,\s*state\.max_ledger_bytes,\s*\)[\s\S]*async fn push_changes[\s\S]*persist_store\(\s*state\.storage_path\.as_deref\(\),\s*&store,\s*state\.max_ledger_bytes,\s*\)/,
+      /async fn register_device[\s\S]*serialize_store_for_persistence\(&store\)[\s\S]*persist_store\(\s*state\.storage_path\.as_deref\(\),\s*&persisted_bytes,\s*state\.max_ledger_bytes,\s*\)[\s\S]*async fn push_changes[\s\S]*serialize_store_for_persistence\(&store\)[\s\S]*persist_store\(\s*state\.storage_path\.as_deref\(\),\s*&persisted_bytes,\s*state\.max_ledger_bytes,\s*\)/,
   },
   {
     label: "Rust source rolls back register mutations when persistence fails",
     source: source,
     pattern:
-      /async fn register_device[\s\S]*let previous_store = store\.clone\(\);[\s\S]*persist_store\(\s*state\.storage_path\.as_deref\(\),\s*&store,\s*state\.max_ledger_bytes,\s*\)[\s\S]*\*store = previous_store;[\s\S]*storage_error_response\(error\)[\s\S]*async fn admin_snapshot/,
+      /async fn register_device[\s\S]*let previous_store = store\.clone\(\);[\s\S]*serialize_store_for_persistence\(&store\)[\s\S]*persist_store\(\s*state\.storage_path\.as_deref\(\),\s*&persisted_bytes,\s*state\.max_ledger_bytes,\s*\)[\s\S]*\*store = previous_store;[\s\S]*storage_error_response\(error\)[\s\S]*async fn admin_snapshot/,
   },
   {
     label:
       "Rust source rolls back push mutations and change IDs when persistence fails",
     source: source,
     pattern:
-      /async fn push_changes[\s\S]*previous_store = Some\(store\.clone\(\)\);[\s\S]*store\.accept_change\(request\.device_id, change\);[\s\S]*persist_store\(\s*state\.storage_path\.as_deref\(\),\s*&store,\s*state\.max_ledger_bytes,\s*\)[\s\S]*\*store = previous;[\s\S]*storage_error_response\(error\)[\s\S]*async fn pull_changes/,
+      /async fn push_changes[\s\S]*previous_store = Some\(store\.clone\(\)\);[\s\S]*store\.accept_change\(request\.device_id, change\);[\s\S]*serialize_store_for_persistence\(&store\)[\s\S]*persist_store\(\s*state\.storage_path\.as_deref\(\),\s*&persisted_bytes,\s*state\.max_ledger_bytes,\s*\)[\s\S]*\*store = previous;[\s\S]*storage_error_response\(error\)[\s\S]*async fn pull_changes/,
   },
   {
     label: "Rust source enforces JSON ledger quotas before accepting mutations",
     source: source,
     pattern:
-      /request\.changes\.len\(\) > state\.max_push_changes[\s\S]*store\.changes\.len\(\) >= state\.max_stored_changes[\s\S]*store_exceeds_ledger_byte_limit\(&store, state\.max_ledger_bytes\)/,
+      /request\.changes\.len\(\) > state\.max_push_changes[\s\S]*store\.changes\.len\(\) >= state\.max_stored_changes[\s\S]*serialize_store_for_persistence\(&store\)[\s\S]*persisted_bytes\.len\(\) as u64 > state\.max_ledger_bytes/,
   },
   {
     label:
@@ -322,17 +322,17 @@ const checks = [
   },
   {
     label:
-      "Rust source bounds persisted audit log while preserving sync history",
+      "Rust source bounds persisted audit log while preserving sync history and idempotency",
     source: source,
     pattern:
-      /const AUDIT_LOG_RETENTION: usize = 10_000;[\s\S]*fn record_audit_event\(&mut self, event: StoredAuditEvent\)[\s\S]*self\.prune_audit_log\(\);[\s\S]*fn accept_change\(&mut self, device_id: Uuid, change: SyncChange\)[\s\S]*self\.changes\.push[\s\S]*self\.prune_processed_ids\(\);/,
+      /const AUDIT_LOG_RETENTION: usize = 10_000;[\s\S]*fn record_audit_event\(&mut self, event: StoredAuditEvent\)[\s\S]*self\.prune_audit_log\(\);[\s\S]*fn accept_change\(&mut self, device_id: Uuid, change: SyncChange\)[\s\S]*self\.processed_change_ids\.insert\(change\.id\);[\s\S]*self\.changes\.push/,
   },
   {
     label:
-      "Rust source tests audit log retention and processed change id pruning",
+      "Rust source tests audit log retention and processed change id retention",
     source: source,
     pattern:
-      /accept_change_prunes_processed_change_ids_without_trimming_changes[\s\S]*audit_log_retention_is_bounded_before_persisting[\s\S]*admin_snapshot_returns_recent_audit_event_limit_from_bounded_log/,
+      /accept_change_retains_ids_for_all_stored_changes[\s\S]*audit_log_retention_is_bounded_before_persisting[\s\S]*admin_snapshot_returns_recent_audit_event_limit_from_bounded_log/,
   },
   {
     label:
