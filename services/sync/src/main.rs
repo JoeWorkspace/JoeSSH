@@ -1163,6 +1163,10 @@ fn normalize_loaded_store(
         "sync storage ledger contains more changes than ATLASTERM_SYNC_MAX_STORED_CHANGES"
     );
 
+    // Accepted changes are appended in sequence order. Normalize older or
+    // hand-edited ledgers before serving cursor-based pulls so the hot path can
+    // use binary search instead of scanning the entire history.
+    store.changes.sort_by_key(|change| change.sequence);
     store.processed_change_ids.clear();
     store.entity_latest_sequences.clear();
 
@@ -1759,14 +1763,15 @@ async fn pull_changes(
         .saturating_add(page_limit as u64)
         .min(latest_sequence);
     let has_more = page_end_sequence < latest_sequence;
-    let changes = store
+    let first_change = store
         .changes
+        .partition_point(|change| change.sequence <= since_sequence);
+    let end_change = store
+        .changes
+        .partition_point(|change| change.sequence <= page_end_sequence);
+    let changes = store.changes[first_change..end_change]
         .iter()
-        .filter(|change| {
-            change.sequence > since_sequence
-                && change.sequence <= page_end_sequence
-                && change.device_id != query.device_id
-        })
+        .filter(|change| change.device_id != query.device_id)
         .map(SyncChangeEnvelope::from)
         .collect();
 
@@ -4517,6 +4522,48 @@ mod tests {
         assert!(store.entity_changed_after("profile", "prod-edge-01", 0, 7));
         assert!(!store.entity_changed_after("profile", "prod-edge-01", 7, 7));
         assert_eq!(store.admin_snapshot().devices[0].cursor, "server-7");
+    }
+
+    #[test]
+    fn loaded_storage_sorts_changes_for_cursor_queries() {
+        let device_id = Uuid::new_v4();
+        let now = OffsetDateTime::now_utc();
+        let stored_change = |sequence| StoredChange {
+            sequence,
+            cursor: String::new(),
+            id: Uuid::new_v4(),
+            device_id,
+            entity_type: "profile".into(),
+            entity_id: format!("entity-{sequence}"),
+            operation: SyncOperation::Update,
+            payload: json!({ "encrypted_blob": sequence }),
+            client_time: now,
+            server_time: now,
+        };
+
+        let store = normalize_loaded_store(
+            SyncStore {
+                schema_version: SYNC_LEDGER_SCHEMA_VERSION,
+                devices: HashMap::new(),
+                processed_change_ids: HashSet::new(),
+                changes: vec![stored_change(2), stored_change(1)],
+                latest_sequence: 0,
+                audit_log: Vec::new(),
+                entity_latest_sequences: HashMap::new(),
+            },
+            10,
+        )
+        .unwrap();
+
+        assert_eq!(
+            store
+                .changes
+                .iter()
+                .map(|change| change.sequence)
+                .collect::<Vec<_>>(),
+            vec![1, 2]
+        );
+        assert_eq!(store.latest_sequence, 2);
     }
 
     #[test]

@@ -65,7 +65,10 @@ ATLASTERM_SYNC_MAX_LEDGER_BYTES=67108864
   deployments because the process-local ledger is lost on restart.
 - `ATLASTERM_SYNC_RATE_LIMIT` limits per-client request rate. Invalid values
   fail startup instead of silently falling back; set `0` only when an upstream
-  proxy enforces rate limiting.
+  proxy enforces rate limiting. The service bounds active client-IP windows at
+   1024 entries and rejects new IPs with `429` until an expired window is
+   reclaimed, so deployments with many clients should use a trusted proxy with
+   a stable client identity policy.
 - `ATLASTERM_SYNC_MAX_PUSH_CHANGES`, `ATLASTERM_SYNC_MAX_PULL_CHANGES`,
   `ATLASTERM_SYNC_MAX_STORED_CHANGES`, and `ATLASTERM_SYNC_MAX_LEDGER_BYTES`
   bound Public Beta JSON ledger growth and pull response size.

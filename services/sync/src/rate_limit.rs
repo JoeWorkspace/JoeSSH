@@ -29,21 +29,13 @@ impl RateLimiter {
             poisoned.into_inner()
         });
         // Prune before admitting a new client once the map reaches its cap.
-        // Expired entries are reclaimed first. If all clients are still active,
-        // evict the entry with the oldest window so rotating IPs cannot make
-        // this map grow without bound.
+        // Expired entries are reclaimed first. If all slots are still active,
+        // reject the new client instead of evicting an active counter. Eviction
+        // would let a rotating source IP reset its window indefinitely.
         if !clients.contains_key(&ip) && clients.len() >= EVICTION_THRESHOLD {
             clients.retain(|_, (start, _)| now.duration_since(*start) < self.window);
-            while clients.len() >= EVICTION_THRESHOLD {
-                let oldest = clients
-                    .iter()
-                    .min_by_key(|(_, (start, _))| *start)
-                    .map(|(client, _)| *client);
-                if let Some(client) = oldest {
-                    clients.remove(&client);
-                } else {
-                    break;
-                }
+            if clients.len() >= EVICTION_THRESHOLD {
+                return false;
             }
         }
         let entry = clients.entry(ip).or_insert((now, 0));
@@ -119,7 +111,7 @@ mod tests {
     }
 
     #[test]
-    fn rate_limiter_caps_active_client_entries() {
+    fn rate_limiter_rejects_new_clients_when_active_cap_is_full() {
         let limiter = RateLimiter::new(10, Duration::from_secs(60));
         let window_start = Instant::now();
         for i in 0..EVICTION_THRESHOLD {
@@ -127,7 +119,8 @@ mod tests {
             limiter.track_client_for_test(ip, window_start, 1);
         }
         let fresh = IpAddr::from(std::net::Ipv4Addr::new(203, 0, 113, 9));
-        assert!(limiter.check(fresh));
+        assert!(!limiter.check(fresh));
+        assert!(limiter.check(IpAddr::from(std::net::Ipv4Addr::new(10, 0, 0, 0))));
         assert_eq!(limiter.tracked_clients(), EVICTION_THRESHOLD);
     }
 
