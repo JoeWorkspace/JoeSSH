@@ -77,6 +77,8 @@ writeCommandOutput({
       label: "Desktop npm CycloneDX SBOM",
       packageName: rootPackage.name,
       rootPath: root,
+      workspaceName: "@atlasterm/desktop",
+      workspacePath: "apps/desktop",
     }),
   workingDirectory: root,
 });
@@ -99,6 +101,8 @@ writeCommandOutput({
       label: "Web Admin npm CycloneDX SBOM",
       packageName: rootPackage.name,
       rootPath: root,
+      workspaceName: "@atlasterm/web",
+      workspacePath: "apps/web",
     }),
   workingDirectory: root,
 });

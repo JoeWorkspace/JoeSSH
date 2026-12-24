@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { basename, resolve } from "node:path";
 import {
   isFirstPartyCargoPackage,
@@ -23,7 +24,13 @@ const PUBLIC_CARGO_PROPERTY_NAMES = new Set([
 
 export function canonicalizeNpmCycloneDx(
   input,
-  { label = "npm CycloneDX SBOM", packageName, rootPath },
+  {
+    label = "npm CycloneDX SBOM",
+    packageName,
+    rootPath,
+    workspaceName,
+    workspacePath,
+  },
 ) {
   const json = parseStrictJson(input, label);
   assertCycloneDxObject(json, label);
@@ -32,6 +39,14 @@ export function canonicalizeNpmCycloneDx(
   delete json.serialNumber;
   delete json.metadata.timestamp;
   json.metadata.component.name = packageName;
+  if (workspaceName !== undefined || workspacePath !== undefined) {
+    normalizeNpmPackagePaths(json, { label, rootPath });
+  }
+  normalizeNpmWorkspacePath(json, {
+    label,
+    workspaceName,
+    workspacePath,
+  });
 
   const leaks = findLocalPathLeaks(json, { packageName, rootPath });
   if (leaks.length > 0) {
@@ -45,7 +60,13 @@ export function canonicalizeNpmCycloneDx(
 
 export function inspectCanonicalNpmCycloneDx(
   input,
-  { label = "npm CycloneDX SBOM", packageName, rootPath },
+  {
+    label = "npm CycloneDX SBOM",
+    packageName,
+    rootPath,
+    workspaceName,
+    workspacePath,
+  },
 ) {
   const errors = [];
   let json;
@@ -82,6 +103,13 @@ export function inspectCanonicalNpmCycloneDx(
     );
   }
   errors.push(
+    ...inspectNpmWorkspacePath(json, {
+      label,
+      workspaceName,
+      workspacePath,
+    }),
+  );
+  errors.push(
     ...findLocalPathLeaks(json, { packageName, rootPath }).map(
       (leak) => `${label} contains local path or worktree data: ${leak}`,
     ),
@@ -90,6 +118,214 @@ export function inspectCanonicalNpmCycloneDx(
     errors.push(`${label} must use stable sorted JSON with UTF-8 LF output`);
   }
   return errors;
+}
+
+function normalizeNpmWorkspacePath(
+  json,
+  { label, workspaceName, workspacePath },
+) {
+  if (workspaceName === undefined && workspacePath === undefined) {
+    return;
+  }
+  assertNonEmptyString(workspaceName, `${label} workspaceName`);
+  assertNonEmptyString(workspacePath, `${label} workspacePath`);
+
+  const component = findNpmWorkspaceComponent(json, workspaceName, label);
+  const properties = Array.isArray(component.properties)
+    ? component.properties
+    : [];
+  const pathValues = readNpmPropertyValues(
+    properties,
+    "cdx:npm:package:path",
+  );
+  if (pathValues.length === 0) {
+    const privateValues = readNpmPropertyValues(
+      properties,
+      "cdx:npm:package:private",
+    );
+    if (privateValues.length !== 1 || privateValues[0] !== "true") {
+      throw new Error(
+        `${label} workspace component ${workspaceName} is missing the private package marker required to derive ${workspacePath}.`,
+      );
+    }
+    component.properties = [
+      ...properties,
+      { name: "cdx:npm:package:path", value: workspacePath },
+    ];
+    return;
+  }
+  if (pathValues.length !== 1 || pathValues[0].replaceAll("\\", "/") !== workspacePath) {
+    throw new Error(
+      `${label} workspace component ${workspaceName} must use package path ${workspacePath}.`,
+    );
+  }
+}
+
+function normalizeNpmPackagePaths(json, { label, rootPath }) {
+  if (typeof rootPath !== "string" || rootPath.trim() === "") {
+    throw new Error(
+      `${label} requires rootPath to derive package-lock.json paths.`,
+    );
+  }
+  let lock;
+  try {
+    lock = JSON.parse(readFileSync(resolve(rootPath, "package-lock.json"), "utf8"));
+  } catch (error) {
+    throw new Error(
+      `${label} could not read package-lock.json for path normalization: ${
+        error instanceof Error ? error.message : String(error)
+      }`,
+      { cause: error },
+    );
+  }
+  if (!isRecord(lock) || !isRecord(lock.packages)) {
+    throw new Error(`${label} package-lock.json must contain a packages object.`);
+  }
+
+  for (const component of Array.isArray(json.components) ? json.components : []) {
+    if (!isRecord(component)) {
+      continue;
+    }
+    const properties = Array.isArray(component.properties)
+      ? component.properties
+      : [];
+    const pathProperties = properties.filter(
+      (property) =>
+        isRecord(property) && property.name === "cdx:npm:package:path",
+    );
+    if (pathProperties.length > 1) {
+      throw new Error(
+        `${label} component ${component.name ?? "<unknown>"} must have one package path.`,
+      );
+    }
+    if (pathProperties.length === 1) {
+      if (typeof pathProperties[0].value !== "string") {
+        throw new Error(
+          `${label} component ${component.name ?? "<unknown>"} must use a string package path.`,
+        );
+      }
+      continue;
+    }
+
+    const version = requireString(
+      component.version,
+      `${label} npm component version`,
+    );
+    const reference = requireString(
+      component["bom-ref"],
+      `${label} npm component bom-ref`,
+    );
+    const suffix = `@${version}`;
+    if (!reference.endsWith(suffix)) {
+      throw new Error(
+        `${label} component ${component.name ?? "<unknown>"} bom-ref must end with @${version}.`,
+      );
+    }
+    const packageName = reference.slice(0, -suffix.length);
+    const matches = Object.entries(lock.packages)
+      .filter(([path, entry]) => {
+        if (!isRecord(entry) || entry.version !== version) {
+          return false;
+        }
+        const pathPackageName = npmPackageNameFromLockPath(path);
+        return entry.name === packageName || pathPackageName === packageName;
+      })
+      .map(([path]) => path.replaceAll("\\", "/"));
+    if (matches.length !== 1) {
+      throw new Error(
+        `${label} component ${reference} must map to exactly one package-lock.json path, found ${matches.length}.`,
+      );
+    }
+    component.properties = [
+      ...properties,
+      { name: "cdx:npm:package:path", value: matches[0] },
+    ];
+  }
+}
+
+function npmPackageNameFromLockPath(path) {
+  const marker = "node_modules/";
+  const index = path.lastIndexOf(marker);
+  if (index < 0) {
+    return undefined;
+  }
+  return path.slice(index + marker.length);
+}
+
+function inspectNpmWorkspacePath(
+  json,
+  { label, workspaceName, workspacePath },
+) {
+  if (workspaceName === undefined && workspacePath === undefined) {
+    return [];
+  }
+  const errors = [];
+  if (typeof workspaceName !== "string" || workspaceName.trim() === "") {
+    errors.push(`${label} workspaceName must be a non-empty string.`);
+    return errors;
+  }
+  if (typeof workspacePath !== "string" || workspacePath.trim() === "") {
+    errors.push(`${label} workspacePath must be a non-empty string.`);
+    return errors;
+  }
+  const components = Array.isArray(json.components) ? json.components : [];
+  const prefix = `${workspaceName}@`;
+  const matches = components.filter(
+    (component) =>
+      isRecord(component) &&
+      typeof component["bom-ref"] === "string" &&
+      component["bom-ref"].startsWith(prefix),
+  );
+  if (matches.length !== 1) {
+    errors.push(
+      `${label} must contain exactly one ${workspaceName} workspace component.`,
+    );
+    return errors;
+  }
+  const properties = Array.isArray(matches[0].properties)
+    ? matches[0].properties
+    : [];
+  const pathValues = readNpmPropertyValues(
+    properties,
+    "cdx:npm:package:path",
+  );
+  if (
+    pathValues.length !== 1 ||
+    pathValues[0].replaceAll("\\", "/") !== workspacePath
+  ) {
+    errors.push(
+      `${label} workspace component ${workspaceName} must use package path ${workspacePath}.`,
+    );
+  }
+  return errors;
+}
+
+function findNpmWorkspaceComponent(json, workspaceName, label) {
+  const components = Array.isArray(json.components) ? json.components : [];
+  const prefix = `${workspaceName}@`;
+  const matches = components.filter(
+    (component) =>
+      isRecord(component) &&
+      typeof component["bom-ref"] === "string" &&
+      component["bom-ref"].startsWith(prefix),
+  );
+  if (matches.length !== 1) {
+    throw new Error(
+      `${label} must contain exactly one ${workspaceName} workspace component.`,
+    );
+  }
+  return matches[0];
+}
+
+function readNpmPropertyValues(properties, name) {
+  return properties
+    .filter(
+      (property) =>
+        isRecord(property) &&
+        property.name === name &&
+        typeof property.value === "string",
+    )
+    .map(({ value }) => value);
 }
 
 export function buildCargoCycloneDx(
@@ -387,8 +623,12 @@ function assertCycloneDxObject(json, label) {
 }
 
 function assertPackageName(packageName) {
-  if (typeof packageName !== "string" || packageName.trim() === "") {
-    throw new Error("Root package.json name must be a non-empty string.");
+  assertNonEmptyString(packageName, "Root package.json name");
+}
+
+function assertNonEmptyString(value, label) {
+  if (typeof value !== "string" || value.trim() === "") {
+    throw new Error(`${label} must be a non-empty string.`);
   }
 }
 
