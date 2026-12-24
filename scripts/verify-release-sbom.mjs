@@ -18,11 +18,15 @@ const expectedSbomFiles = [
   {
     label: "Desktop npm CycloneDX SBOM",
     path: "reports/release/npm-desktop-sbom.cdx.json",
+    workspaceName: "@atlasterm/desktop",
+    workspacePath: "apps/desktop",
     validate: validateCycloneDxSbom,
   },
   {
     label: "Web Admin npm CycloneDX SBOM",
     path: "reports/release/npm-web-sbom.cdx.json",
+    workspaceName: "@atlasterm/web",
+    workspacePath: "apps/web",
     validate: validateCycloneDxSbom,
   },
   {
@@ -79,11 +83,15 @@ const npmSourceBindings = [
     label: "Desktop npm CycloneDX SBOM",
     path: "reports/release/npm-desktop-sbom.cdx.json",
     workspace: "@atlasterm/desktop",
+    workspaceName: "@atlasterm/desktop",
+    workspacePath: "apps/desktop",
   },
   {
     label: "Web Admin npm CycloneDX SBOM",
     path: "reports/release/npm-web-sbom.cdx.json",
     workspace: "@atlasterm/web",
+    workspaceName: "@atlasterm/web",
+    workspacePath: "apps/web",
   },
 ];
 const cargoSourceBindings = [
@@ -134,7 +142,13 @@ function validateSourceBindings() {
   }
 }
 
-function validateNpmSourceBinding({ label, path, workspace }) {
+function validateNpmSourceBinding({
+  label,
+  path,
+  workspace,
+  workspaceName,
+  workspacePath,
+}) {
   const published = readSourceFile(path, label);
   if (!published) {
     return;
@@ -167,6 +181,8 @@ function validateNpmSourceBinding({ label, path, workspace }) {
       label,
       packageName: rootPackage.name,
       rootPath: root,
+      workspaceName,
+      workspacePath,
     });
   } catch (error) {
     errors.push(
@@ -328,6 +344,8 @@ function validateSbomFile({
   path,
   validate,
   requiredPackages,
+  workspaceName,
+  workspacePath,
 }) {
   const fullPath = resolve(root, path);
   if (!existsSync(fullPath)) {
@@ -355,10 +373,16 @@ function validateSbomFile({
     bytes,
     packageName,
     requiredPackages,
+    workspaceName,
+    workspacePath,
   });
 }
 
-function validateCycloneDxSbom(label, json, { bytes }) {
+function validateCycloneDxSbom(
+  label,
+  json,
+  { bytes, workspaceName, workspacePath },
+) {
   if (json === null || typeof json !== "object" || Array.isArray(json)) {
     errors.push(`${label} must be a JSON object`);
     return;
@@ -384,6 +408,8 @@ function validateCycloneDxSbom(label, json, { bytes }) {
       label,
       packageName: rootPackage.name,
       rootPath: root,
+      workspaceName,
+      workspacePath,
     }),
   );
 }
