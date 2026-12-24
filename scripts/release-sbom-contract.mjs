@@ -198,15 +198,6 @@ function normalizeNpmPackagePaths(json, { label, rootPath }) {
         `${label} component ${component.name ?? "<unknown>"} must have one package path.`,
       );
     }
-    if (pathProperties.length === 1) {
-      if (typeof pathProperties[0].value !== "string") {
-        throw new Error(
-          `${label} component ${component.name ?? "<unknown>"} must use a string package path.`,
-        );
-      }
-      continue;
-    }
-
     const version = requireString(
       component.version,
       `${label} npm component version`,
@@ -222,25 +213,44 @@ function normalizeNpmPackagePaths(json, { label, rootPath }) {
       );
     }
     const packageName = reference.slice(0, -suffix.length);
-    const matches = Object.entries(lock.packages)
-      .filter(([path, entry]) => {
-        if (!isRecord(entry) || entry.version !== version) {
-          return false;
-        }
-        const pathPackageName = npmPackageNameFromLockPath(path);
-        return entry.name === packageName || pathPackageName === packageName;
-      })
-      .map(([path]) => path.replaceAll("\\", "/"));
+    const matches = npmPackageLockPaths(lock.packages, packageName, version);
     if (matches.length !== 1) {
       throw new Error(
         `${label} component ${reference} must map to exactly one package-lock.json path, found ${matches.length}.`,
       );
+    }
+    if (pathProperties.length === 1) {
+      if (typeof pathProperties[0].value !== "string") {
+        throw new Error(
+          `${label} component ${component.name ?? "<unknown>"} must use a string package path.`,
+        );
+      }
+      const path = pathProperties[0].value.replaceAll("\\", "/");
+      if (path !== matches[0]) {
+        throw new Error(
+          `${label} component ${reference} package path must match package-lock.json path ${matches[0]}.`,
+        );
+      }
+      pathProperties[0].value = path;
+      continue;
     }
     component.properties = [
       ...properties,
       { name: "cdx:npm:package:path", value: matches[0] },
     ];
   }
+}
+
+function npmPackageLockPaths(packages, packageName, version) {
+  return Object.entries(packages)
+    .filter(([path, entry]) => {
+      if (!isRecord(entry) || entry.version !== version) {
+        return false;
+      }
+      const pathPackageName = npmPackageNameFromLockPath(path);
+      return entry.name === packageName || pathPackageName === packageName;
+    })
+    .map(([path]) => path.replaceAll("\\", "/"));
 }
 
 function npmPackageNameFromLockPath(path) {
