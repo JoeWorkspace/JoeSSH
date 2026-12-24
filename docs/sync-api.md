@@ -158,11 +158,23 @@ Status: `200 OK`
 
 `GET /readyz`
 
-Status: `200 OK` when process-local memory storage is active or the configured
-JSON ledger directory is writable. Startup fails before serving traffic when the
-configured JSON ledger directory cannot be prepared; after startup, status is
-`503 Service Unavailable` if configured JSON ledger storage cannot be probed.
-The response does not expose the local filesystem path.
+Status: `200 OK` when the shared ledger lock is healthy and either memory
+storage is active or the JSON storage checks pass.
+Startup fails before serving traffic when the configured directory cannot be prepared.
+
+The primary ledger, `.tmp` and `.bak` paths may be absent. Existing entries must
+be regular files that can be opened for reading and writing. The probe writes
+and removes a separate file in the same directory. It leaves ledger contents
+untouched and does not test a full commit or validate the JSON.
+
+- If configured JSON ledger storage cannot be probed, the service returns
+  `503 Service Unavailable` with `ok: false` and `storage.writable: false`.
+- In either storage mode, a poisoned ledger lock returns `503 Service Unavailable`
+  with `code: "sync_store_unavailable"` and a `message`. This also applies to
+  register, push, pull, admin snapshot and metrics requests that reach the lock.
+  `GET /healthz` remains a liveness check.
+
+Neither response exposes local filesystem paths.
 
 ```json
 {
@@ -222,6 +234,11 @@ in the request body returns `403 Forbidden` with
 Registration can return `413 Payload Too Large` with
 `code: "ledger_quota_exceeded"` when the new device record would exceed the
 configured JSON ledger quota.
+
+For a valid, authenticated request that passes body and field validation and
+then reaches the shared ledger, a poisoned lock returns
+`503 Service Unavailable` with `code: "sync_store_unavailable"`. Restart the service after
+investigating the panic that poisoned the lock.
 
 ## Push Changes
 
@@ -293,6 +310,8 @@ Push validation errors:
   `code: "storage_unavailable"` and rolls back the in-memory mutation. The
   same change ID can be retried after storage is restored because the failed
   write is not marked as processed.
+- A poisoned shared ledger lock returns `503 Service Unavailable` with
+  `code: "sync_store_unavailable"` after the preceding request checks.
 
 ## Pull Changes
 

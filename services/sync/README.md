@@ -46,6 +46,10 @@ If a register or push mutation cannot be persisted, the request returns
 `503 Service Unavailable` with `code: "storage_unavailable"` and the in-memory
 mutation is rolled back. The same request can be retried after storage is
 restored because failed push change IDs are not marked as processed.
+If a valid, authenticated API request reaches the shared ledger after request
+validation and a panic has poisoned its lock, it fails closed with
+`503 Service Unavailable` and `code: "sync_store_unavailable"`. Restart the service after
+investigating the panic.
 Set `ATLASTERM_SYNC_MAX_PUSH_CHANGES`, `ATLASTERM_SYNC_MAX_PULL_CHANGES`,
 `ATLASTERM_SYNC_MAX_STORED_CHANGES`, and `ATLASTERM_SYNC_MAX_LEDGER_BYTES` to
 bound JSON ledger growth and pull page size. Requests that exceed a configured ledger quota return `413 Payload Too Large` with
@@ -81,8 +85,9 @@ permissive CORS at startup. Do not combine permissive CORS with
 ## API Surface
 
 - `GET /healthz` returns liveness/process health and service metadata.
-- `GET /readyz` returns readiness and verifies configured JSON ledger storage
-  is writable before traffic is routed to the service.
+- `GET /readyz` checks the shared lock and, for JSON storage, probes the
+  directory and checks read/write access to existing ledger, `.tmp` and
+  `.bak` files. It returns `503` when a check fails.
 - `POST /v1/devices/register` registers or refreshes a sync device identity.
 - `GET /v1/admin/snapshot` returns a Web Admin-compatible ledger snapshot.
 - `POST /v1/sync/push` accepts an ordered batch of local changes.

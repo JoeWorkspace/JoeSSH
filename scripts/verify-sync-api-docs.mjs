@@ -110,16 +110,29 @@ const checks = [
     pattern: "StatusCode::PAYLOAD_TOO_LARGE",
   },
   {
+    label: "Rust source fails closed when the shared store lock is poisoned",
+    source: source,
+    pattern:
+      /fn lock_sync_store\(store: &Mutex<SyncStore>\)[\s\S]*StatusCode::SERVICE_UNAVAILABLE[\s\S]*sync_store_unavailable/,
+  },
+  {
     label: "Rust source probes JSON ledger storage in readiness",
     source: source,
     pattern:
-      /async fn readyz[\s\S]*storage_readiness\(state\.storage_path\.as_deref\(\)\)[\s\S]*fn storage_readiness[\s\S]*\.joessh-sync-readyz-[\s\S]*configured sync storage is writable/,
+      /async fn readyz[\s\S]*run_ledger_blocking[\s\S]*fn readyz_transaction[\s\S]*lock_sync_store\(&state\.store\)[\s\S]*storage_readiness\(state\.storage_path\.as_deref\(\)\)[\s\S]*fn storage_readiness[\s\S]*check_ledger_target\(target\)[\s\S]*\.joessh-sync-readyz-[\s\S]*configured sync storage is writable/,
+  },
+  {
+    label:
+      "Rust source routes every store-backed endpoint through the poison guard",
+    source: source,
+    pattern:
+      /(?=[\s\S]*async fn metrics[\s\S]*run_ledger_blocking)(?=[\s\S]*async fn readyz[\s\S]*run_ledger_blocking)(?=[\s\S]*async fn register_device[\s\S]*run_ledger_blocking)(?=[\s\S]*async fn admin_snapshot[\s\S]*run_ledger_blocking)(?=[\s\S]*async fn push_changes[\s\S]*run_ledger_blocking)(?=[\s\S]*async fn pull_changes[\s\S]*run_ledger_blocking)(?=[\s\S]*fn metrics_transaction[\s\S]*lock_sync_store\(&state\.store\))(?=[\s\S]*fn readyz_transaction[\s\S]*lock_sync_store\(&state\.store\))(?=[\s\S]*fn register_device_transaction[\s\S]*lock_sync_store\(&state\.store\))(?=[\s\S]*fn admin_snapshot_transaction[\s\S]*lock_sync_store\(&state\.store\))(?=[\s\S]*fn push_changes_transaction[\s\S]*lock_sync_store\(&state\.store\))(?=[\s\S]*fn pull_changes_transaction[\s\S]*lock_sync_store\(&state\.store\))/,
   },
   {
     label: "Rust source includes documented sync and admin error codes",
     source: source,
     pattern:
-      /(?=[\s\S]*missing_authorization)(?=[\s\S]*invalid_authorization)(?=[\s\S]*admin_forbidden)(?=[\s\S]*admin_token_required)(?=[\s\S]*metrics_forbidden)(?=[\s\S]*invalid_sync_request)(?=[\s\S]*empty_change_set)(?=[\s\S]*unknown_device)(?=[\s\S]*invalid_cursor)(?=[\s\S]*storage_unavailable)(?=[\s\S]*ledger_quota_exceeded)/,
+      /(?=[\s\S]*missing_authorization)(?=[\s\S]*invalid_authorization)(?=[\s\S]*admin_forbidden)(?=[\s\S]*admin_token_required)(?=[\s\S]*metrics_forbidden)(?=[\s\S]*invalid_sync_request)(?=[\s\S]*empty_change_set)(?=[\s\S]*unknown_device)(?=[\s\S]*invalid_cursor)(?=[\s\S]*storage_unavailable)(?=[\s\S]*sync_store_unavailable)(?=[\s\S]*ledger_quota_exceeded)/,
   },
   {
     label:
@@ -212,32 +225,32 @@ const checks = [
       "Rust source writes the current ledger schema version on persistence",
     source: source,
     pattern:
-      /let mut persisted_store = store\.clone\(\);[\s\S]*persisted_store\.schema_version = SYNC_LEDGER_SCHEMA_VERSION[\s\S]*serialize_store_for_persistence\(&persisted_store\)/,
+      /let mut persisted_store = store\.clone\(\);[\s\S]*persisted_store\.schema_version = SYNC_LEDGER_SCHEMA_VERSION[\s\S]*serde_json::to_vec_pretty\(&persisted_store\)/,
   },
   {
     label: "Rust source persists register and accepted push mutations",
     source: source,
     pattern:
-      /async fn register_device[\s\S]*persist_store\(\s*state\.storage_path\.as_deref\(\),\s*&store,\s*state\.max_ledger_bytes,\s*\)[\s\S]*async fn push_changes[\s\S]*persist_store\(\s*state\.storage_path\.as_deref\(\),\s*&store,\s*state\.max_ledger_bytes,\s*\)/,
+      /fn register_device_transaction[\s\S]*serialize_store_for_persistence\(&store\)[\s\S]*persist_store\(\s*state\.storage_path\.as_deref\(\),\s*&persisted_bytes,\s*state\.max_ledger_bytes,\s*\)[\s\S]*fn push_changes_transaction[\s\S]*serialize_store_for_persistence\(&store\)[\s\S]*persist_store\(\s*state\.storage_path\.as_deref\(\),\s*&persisted_bytes,\s*state\.max_ledger_bytes,\s*\)/,
   },
   {
     label: "Rust source rolls back register mutations when persistence fails",
     source: source,
     pattern:
-      /async fn register_device[\s\S]*let previous_store = store\.clone\(\);[\s\S]*persist_store\(\s*state\.storage_path\.as_deref\(\),\s*&store,\s*state\.max_ledger_bytes,\s*\)[\s\S]*\*store = previous_store;[\s\S]*storage_error_response\(error\)[\s\S]*async fn admin_snapshot/,
+      /fn register_device_transaction[\s\S]*let previous_store = store\.clone\(\);[\s\S]*serialize_store_for_persistence\(&store\)[\s\S]*persist_store\(\s*state\.storage_path\.as_deref\(\),\s*&persisted_bytes,\s*state\.max_ledger_bytes,\s*\)[\s\S]*\*store = previous_store;[\s\S]*storage_error_response\(error\)[\s\S]*async fn admin_snapshot/,
   },
   {
     label:
       "Rust source rolls back push mutations and change IDs when persistence fails",
     source: source,
     pattern:
-      /async fn push_changes[\s\S]*previous_store = Some\(store\.clone\(\)\);[\s\S]*store\.accept_change\(request\.device_id, change\);[\s\S]*persist_store\(\s*state\.storage_path\.as_deref\(\),\s*&store,\s*state\.max_ledger_bytes,\s*\)[\s\S]*\*store = previous;[\s\S]*storage_error_response\(error\)[\s\S]*async fn pull_changes/,
+      /fn push_changes_transaction[\s\S]*previous_store = Some\(store\.clone\(\)\);[\s\S]*store\.accept_change\(request\.device_id, change\);[\s\S]*serialize_store_for_persistence\(&store\)[\s\S]*persist_store\(\s*state\.storage_path\.as_deref\(\),\s*&persisted_bytes,\s*state\.max_ledger_bytes,\s*\)[\s\S]*\*store = previous;[\s\S]*storage_error_response\(error\)[\s\S]*async fn pull_changes/,
   },
   {
     label: "Rust source enforces JSON ledger quotas before accepting mutations",
     source: source,
     pattern:
-      /request\.changes\.len\(\) > state\.max_push_changes[\s\S]*store\.changes\.len\(\) >= state\.max_stored_changes[\s\S]*store_exceeds_ledger_byte_limit\(&store, state\.max_ledger_bytes\)/,
+      /request\.changes\.len\(\) > state\.max_push_changes[\s\S]*store\.changes\.len\(\) >= state\.max_stored_changes[\s\S]*serialize_store_for_persistence\(&store\)[\s\S]*persisted_bytes\.len\(\) as u64 > state\.max_ledger_bytes/,
   },
   {
     label:
@@ -300,7 +313,7 @@ const checks = [
     label: "Rust source covers readiness storage modes and failures",
     source: source,
     pattern:
-      /readyz_reports_memory_storage_ready[\s\S]*readyz_reports_json_ledger_storage_ready[\s\S]*storage_path_rejects_unusable_ledger_parent_before_serving/,
+      /poisoned_store_routes_fail_closed_with_stable_error_code[\s\S]*readyz_reports_memory_storage_ready[\s\S]*readyz_reports_json_ledger_storage_ready[\s\S]*readyz_rejects_blocked_ledger_paths_and_recovers_without_modifying_files[\s\S]*readyz_detects_read_only_ledger_after_startup[\s\S]*storage_path_rejects_unusable_ledger_parent_before_serving/,
   },
   {
     label: "Rust source covers loaded ledger normalization with a test",
@@ -309,17 +322,17 @@ const checks = [
   },
   {
     label:
-      "Rust source bounds persisted audit log while preserving sync history",
+      "Rust source bounds persisted audit log while preserving sync history and idempotency",
     source: source,
     pattern:
-      /const AUDIT_LOG_RETENTION: usize = 10_000;[\s\S]*fn record_audit_event\(&mut self, event: StoredAuditEvent\)[\s\S]*self\.prune_audit_log\(\);[\s\S]*fn accept_change\(&mut self, device_id: Uuid, change: SyncChange\)[\s\S]*self\.changes\.push[\s\S]*self\.prune_processed_ids\(\);/,
+      /const AUDIT_LOG_RETENTION: usize = 10_000;[\s\S]*fn record_audit_event\(&mut self, event: StoredAuditEvent\)[\s\S]*self\.prune_audit_log\(\);[\s\S]*fn accept_change\(&mut self, device_id: Uuid, change: SyncChange\)[\s\S]*self\.processed_change_ids\.insert\(change\.id\);[\s\S]*self\.changes\.push/,
   },
   {
     label:
-      "Rust source tests audit log retention and processed change id pruning",
+      "Rust source tests audit log retention and processed change id retention",
     source: source,
     pattern:
-      /accept_change_prunes_processed_change_ids_without_trimming_changes[\s\S]*audit_log_retention_is_bounded_before_persisting[\s\S]*admin_snapshot_returns_recent_audit_event_limit_from_bounded_log/,
+      /accept_change_retains_ids_for_all_stored_changes[\s\S]*audit_log_retention_is_bounded_before_persisting[\s\S]*admin_snapshot_returns_recent_audit_event_limit_from_bounded_log/,
   },
   {
     label:
@@ -385,7 +398,7 @@ const checks = [
     label: "Docs show public readiness endpoint and storage failure response",
     source: docs,
     pattern:
-      /`GET \/readyz`[\s\S]*?Status:\s*`200 OK`[\s\S]*?Startup fails before serving traffic[\s\S]*?`503 Service Unavailable`[\s\S]*?configured JSON ledger storage cannot be probed/,
+      /`GET \/readyz`[\s\S]*?Status:\s*`200 OK`[\s\S]*?Startup fails before serving traffic[\s\S]*?primary ledger, `\.tmp` and `\.bak`[\s\S]*?configured JSON ledger storage cannot be probed[\s\S]*?`503 Service Unavailable`[\s\S]*?`storage\.writable: false`[\s\S]*?poisoned ledger lock[\s\S]*?sync_store_unavailable/,
   },
   {
     label: "Docs show register endpoint and 200 response",
@@ -494,6 +507,12 @@ const checks = [
     source: docs,
     pattern:
       /`503 Service Unavailable` with\s+`code: "storage_unavailable"`[\s\S]*same change ID can be retried/,
+  },
+  {
+    label: "Docs include poisoned store error contract",
+    source: docs,
+    pattern:
+      /valid, authenticated request[\s\S]*shared ledger[\s\S]*`503 Service[\s\S]*sync_store_unavailable/,
   },
   {
     label: "Docs include ledger quota error contract",
@@ -661,6 +680,12 @@ const checks = [
     source: selfHosting,
     pattern:
       /ATLASTERM_SYNC_MAX_PUSH_CHANGES[\s\S]*ATLASTERM_SYNC_MAX_STORED_CHANGES[\s\S]*ATLASTERM_SYNC_MAX_LEDGER_BYTES[\s\S]*`413 Payload Too Large`[\s\S]*ledger_quota_exceeded/,
+  },
+  {
+    label: "Self-hosting docs include poisoned store recovery contract",
+    source: selfHosting,
+    pattern:
+      /valid, authenticated request[\s\S]*sync_store_unavailable[\s\S]*Restart the service[\s\S]*\/readyz` returns[\s\S]*shared lock[\s\S]*poisoned/,
   },
   {
     label: "Sync Dockerfile builds the release binary with Cargo.lock",
