@@ -688,6 +688,51 @@ test("canonical npm SBOM derives package paths from the lockfile when npm omits 
   assert.deepEqual(inspectCanonicalNpmCycloneDx(canonical, options), []);
 });
 
+test("canonical npm SBOM rejects a package path that is not lock-bound", (t) => {
+  const root = mkdtempSync(join(tmpdir(), "release-sbom-npm-path-mismatch-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  writeFile(
+    root,
+    "package-lock.json",
+    JSON.stringify({
+      lockfileVersion: 3,
+      packages: {
+        "apps/desktop": {
+          name: "@atlasterm/desktop",
+          version: "1.2.3",
+        },
+      },
+    }),
+  );
+  const rawSbom = JSON.stringify({
+    bomFormat: "CycloneDX",
+    components: [
+      {
+        "bom-ref": "@atlasterm/desktop@1.2.3",
+        name: "desktop",
+        properties: [
+          { name: "cdx:npm:package:private", value: "true" },
+          { name: "cdx:npm:package:path", value: "apps/web" },
+        ],
+        version: "1.2.3",
+      },
+    ],
+    metadata: { component: { name: "checkout" } },
+    specVersion: "1.6",
+  });
+
+  assert.throws(
+    () =>
+      canonicalizeNpmCycloneDx(rawSbom, {
+        packageName: "atlasterm",
+        rootPath: root,
+        workspaceName: "@atlasterm/desktop",
+        workspacePath: "apps/desktop",
+      }),
+    /must match package-lock\.json path apps\/desktop/,
+  );
+});
+
 test("canonical npm SBOM accepts public package names containing a short checkout name", () => {
   const names = ["istanbul-lib-report", "istanbul-reports"];
   const rawSbom = JSON.stringify({
