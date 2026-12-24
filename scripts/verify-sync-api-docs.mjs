@@ -119,14 +119,14 @@ const checks = [
     label: "Rust source probes JSON ledger storage in readiness",
     source: source,
     pattern:
-      /async fn readyz[\s\S]*lock_sync_store\(&state\.store\)[\s\S]*storage_readiness\(state\.storage_path\.as_deref\(\)\)[\s\S]*fn storage_readiness[\s\S]*check_ledger_target\(target\)[\s\S]*\.joessh-sync-readyz-[\s\S]*configured sync storage is writable/,
+      /async fn readyz[\s\S]*run_ledger_blocking[\s\S]*fn readyz_transaction[\s\S]*lock_sync_store\(&state\.store\)[\s\S]*storage_readiness\(state\.storage_path\.as_deref\(\)\)[\s\S]*fn storage_readiness[\s\S]*check_ledger_target\(target\)[\s\S]*\.joessh-sync-readyz-[\s\S]*configured sync storage is writable/,
   },
   {
     label:
       "Rust source routes every store-backed endpoint through the poison guard",
     source: source,
     pattern:
-      /async fn metrics[\s\S]*lock_sync_store\(&state\.store\)[\s\S]*async fn readyz[\s\S]*lock_sync_store\(&state\.store\)[\s\S]*async fn register_device[\s\S]*lock_sync_store\(&state\.store\)[\s\S]*async fn admin_snapshot[\s\S]*lock_sync_store\(&state\.store\)[\s\S]*async fn push_changes[\s\S]*lock_sync_store\(&state\.store\)[\s\S]*async fn pull_changes[\s\S]*lock_sync_store\(&state\.store\)/,
+      /(?=[\s\S]*async fn metrics[\s\S]*run_ledger_blocking)(?=[\s\S]*async fn readyz[\s\S]*run_ledger_blocking)(?=[\s\S]*async fn register_device[\s\S]*run_ledger_blocking)(?=[\s\S]*async fn admin_snapshot[\s\S]*run_ledger_blocking)(?=[\s\S]*async fn push_changes[\s\S]*run_ledger_blocking)(?=[\s\S]*async fn pull_changes[\s\S]*run_ledger_blocking)(?=[\s\S]*fn metrics_transaction[\s\S]*lock_sync_store\(&state\.store\))(?=[\s\S]*fn readyz_transaction[\s\S]*lock_sync_store\(&state\.store\))(?=[\s\S]*fn register_device_transaction[\s\S]*lock_sync_store\(&state\.store\))(?=[\s\S]*fn admin_snapshot_transaction[\s\S]*lock_sync_store\(&state\.store\))(?=[\s\S]*fn push_changes_transaction[\s\S]*lock_sync_store\(&state\.store\))(?=[\s\S]*fn pull_changes_transaction[\s\S]*lock_sync_store\(&state\.store\))/,
   },
   {
     label: "Rust source includes documented sync and admin error codes",
@@ -231,20 +231,20 @@ const checks = [
     label: "Rust source persists register and accepted push mutations",
     source: source,
     pattern:
-      /async fn register_device[\s\S]*serialize_store_for_persistence\(&store\)[\s\S]*persist_store\(\s*state\.storage_path\.as_deref\(\),\s*&persisted_bytes,\s*state\.max_ledger_bytes,\s*\)[\s\S]*async fn push_changes[\s\S]*serialize_store_for_persistence\(&store\)[\s\S]*persist_store\(\s*state\.storage_path\.as_deref\(\),\s*&persisted_bytes,\s*state\.max_ledger_bytes,\s*\)/,
+      /fn register_device_transaction[\s\S]*serialize_store_for_persistence\(&store\)[\s\S]*persist_store\(\s*state\.storage_path\.as_deref\(\),\s*&persisted_bytes,\s*state\.max_ledger_bytes,\s*\)[\s\S]*fn push_changes_transaction[\s\S]*serialize_store_for_persistence\(&store\)[\s\S]*persist_store\(\s*state\.storage_path\.as_deref\(\),\s*&persisted_bytes,\s*state\.max_ledger_bytes,\s*\)/,
   },
   {
     label: "Rust source rolls back register mutations when persistence fails",
     source: source,
     pattern:
-      /async fn register_device[\s\S]*let previous_store = store\.clone\(\);[\s\S]*serialize_store_for_persistence\(&store\)[\s\S]*persist_store\(\s*state\.storage_path\.as_deref\(\),\s*&persisted_bytes,\s*state\.max_ledger_bytes,\s*\)[\s\S]*\*store = previous_store;[\s\S]*storage_error_response\(error\)[\s\S]*async fn admin_snapshot/,
+      /fn register_device_transaction[\s\S]*let previous_store = store\.clone\(\);[\s\S]*serialize_store_for_persistence\(&store\)[\s\S]*persist_store\(\s*state\.storage_path\.as_deref\(\),\s*&persisted_bytes,\s*state\.max_ledger_bytes,\s*\)[\s\S]*\*store = previous_store;[\s\S]*storage_error_response\(error\)[\s\S]*async fn admin_snapshot/,
   },
   {
     label:
       "Rust source rolls back push mutations and change IDs when persistence fails",
     source: source,
     pattern:
-      /async fn push_changes[\s\S]*previous_store = Some\(store\.clone\(\)\);[\s\S]*store\.accept_change\(request\.device_id, change\);[\s\S]*serialize_store_for_persistence\(&store\)[\s\S]*persist_store\(\s*state\.storage_path\.as_deref\(\),\s*&persisted_bytes,\s*state\.max_ledger_bytes,\s*\)[\s\S]*\*store = previous;[\s\S]*storage_error_response\(error\)[\s\S]*async fn pull_changes/,
+      /fn push_changes_transaction[\s\S]*previous_store = Some\(store\.clone\(\)\);[\s\S]*store\.accept_change\(request\.device_id, change\);[\s\S]*serialize_store_for_persistence\(&store\)[\s\S]*persist_store\(\s*state\.storage_path\.as_deref\(\),\s*&persisted_bytes,\s*state\.max_ledger_bytes,\s*\)[\s\S]*\*store = previous;[\s\S]*storage_error_response\(error\)[\s\S]*async fn pull_changes/,
   },
   {
     label: "Rust source enforces JSON ledger quotas before accepting mutations",

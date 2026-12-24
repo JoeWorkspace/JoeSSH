@@ -25,7 +25,7 @@ use axum::{
 use serde::{Deserialize, Serialize};
 use time::format_description::well_known::Rfc3339;
 use time::OffsetDateTime;
-use tokio::net::TcpListener;
+use tokio::{net::TcpListener, sync::Semaphore, task::spawn_blocking};
 use tower_http::{
     cors::{AllowOrigin, CorsLayer},
     limit::RequestBodyLimitLayer,
@@ -109,6 +109,7 @@ struct AppState {
     storage_path: Option<PathBuf>,
     _storage_lock: Option<StorageLock>,
     store: Mutex<SyncStore>,
+    ledger_gate: Arc<Semaphore>,
     rate_limit: Option<RateLimiter>,
     max_push_changes: usize,
     max_pull_changes: usize,
@@ -538,6 +539,9 @@ fn build_state(config: &SyncConfig) -> anyhow::Result<Arc<AppState>> {
         storage_path: config.storage_path.clone(),
         _storage_lock: storage_lock,
         store: Mutex::new(loaded_store.store),
+        // Keep synchronous ledger transactions off Tokio worker threads while
+        // preserving one writer and the existing Mutex transaction boundary.
+        ledger_gate: Arc::new(Semaphore::new(1)),
         rate_limit,
         max_push_changes: config.max_push_changes,
         max_pull_changes: config.max_pull_changes,
@@ -1253,6 +1257,48 @@ fn serialize_store_for_persistence(store: &SyncStore) -> anyhow::Result<Vec<u8>>
     serde_json::to_vec_pretty(&persisted_store).context("failed to serialize sync storage ledger")
 }
 
+fn blocking_transaction_error_response() -> Response {
+    (
+        StatusCode::SERVICE_UNAVAILABLE,
+        Json(ErrorResponse {
+            code: "sync_store_unavailable",
+            message: "sync ledger worker is temporarily unavailable; retry the request",
+        }),
+    )
+        .into_response()
+}
+
+/// Run a complete ledger transaction on Tokio's blocking pool. The semaphore
+/// keeps ledger execution single-writer and preserves the existing ordering of the
+/// in-memory mutex while preventing synchronous lock and filesystem waits from
+/// occupying async worker threads.
+async fn run_ledger_blocking<F>(
+    state: Arc<AppState>,
+    operation: &'static str,
+    transaction: F,
+) -> Response
+where
+    F: FnOnce(Arc<AppState>) -> Response + Send + 'static,
+{
+    let permit = match state.ledger_gate.clone().acquire_owned().await {
+        Ok(permit) => permit,
+        Err(error) => {
+            tracing::error!(error = %error, operation, "sync ledger gate is unavailable");
+            return blocking_transaction_error_response();
+        }
+    };
+
+    spawn_blocking(move || {
+        let _permit = permit;
+        transaction(state)
+    })
+    .await
+    .unwrap_or_else(|error| {
+        tracing::error!(error = %error, operation, "sync ledger transaction worker failed");
+        blocking_transaction_error_response()
+    })
+}
+
 fn storage_error_response(error: anyhow::Error) -> Response {
     tracing::error!(error = %error, "sync storage persistence failed");
 
@@ -1301,6 +1347,10 @@ async fn healthz(State(state): State<Arc<AppState>>) -> Json<HealthResponse> {
 }
 
 async fn metrics(State(state): State<Arc<AppState>>) -> Response {
+    run_ledger_blocking(state, "metrics", metrics_transaction).await
+}
+
+fn metrics_transaction(state: Arc<AppState>) -> Response {
     let store_metrics = {
         let store = match lock_sync_store(&state.store) {
             Ok(store) => store,
@@ -1321,6 +1371,10 @@ async fn metrics(State(state): State<Arc<AppState>>) -> Response {
 }
 
 async fn readyz(State(state): State<Arc<AppState>>) -> Response {
+    run_ledger_blocking(state, "readyz", readyz_transaction).await
+}
+
+fn readyz_transaction(state: Arc<AppState>) -> Response {
     if let Err(response) = lock_sync_store(&state.store) {
         return response;
     }
@@ -1417,7 +1471,14 @@ fn check_ledger_target(path: &Path) -> std::io::Result<()> {
 async fn register_device(
     State(state): State<Arc<AppState>>,
     Json(request): Json<RegisterDeviceRequest>,
-) -> impl IntoResponse {
+) -> Response {
+    run_ledger_blocking(state, "register", move |state| {
+        register_device_transaction(state, request)
+    })
+    .await
+}
+
+fn register_device_transaction(state: Arc<AppState>, request: RegisterDeviceRequest) -> Response {
     if let Err(error) = validate_register_device_request(&request) {
         return (StatusCode::BAD_REQUEST, Json(error)).into_response();
     }
@@ -1525,6 +1586,10 @@ async fn register_device(
 }
 
 async fn admin_snapshot(State(state): State<Arc<AppState>>) -> Response {
+    run_ledger_blocking(state, "admin_snapshot", admin_snapshot_transaction).await
+}
+
+fn admin_snapshot_transaction(state: Arc<AppState>) -> Response {
     let store = match lock_sync_store(&state.store) {
         Ok(store) => store,
         Err(response) => return response,
@@ -1536,7 +1601,14 @@ async fn admin_snapshot(State(state): State<Arc<AppState>>) -> Response {
 async fn push_changes(
     State(state): State<Arc<AppState>>,
     Json(request): Json<PushChangesRequest>,
-) -> impl IntoResponse {
+) -> Response {
+    run_ledger_blocking(state, "push", move |state| {
+        push_changes_transaction(state, request)
+    })
+    .await
+}
+
+fn push_changes_transaction(state: Arc<AppState>, request: PushChangesRequest) -> Response {
     if let Err(error) = validate_push_changes_request(&request) {
         return (StatusCode::BAD_REQUEST, Json(error)).into_response();
     }
@@ -1696,7 +1768,18 @@ async fn pull_changes(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
     Query(query): Query<PullQuery>,
-) -> impl IntoResponse {
+) -> Response {
+    run_ledger_blocking(state, "pull", move |state| {
+        pull_changes_transaction(state, headers, query)
+    })
+    .await
+}
+
+fn pull_changes_transaction(
+    state: Arc<AppState>,
+    headers: HeaderMap,
+    query: PullQuery,
+) -> Response {
     let since_sequence = match parse_cursor(query.since.as_deref()) {
         Ok(sequence) => sequence,
         Err(error) => return (StatusCode::BAD_REQUEST, Json(error)).into_response(),
