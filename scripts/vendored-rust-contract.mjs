@@ -67,6 +67,48 @@ const registrations = Object.freeze([
     patchedAdvisories: Object.freeze([]),
     patchKind: "tauri-store-compatibility",
   }),
+  Object.freeze({
+    name: "tao",
+    version: "0.35.3",
+    path: "vendor/tao-0.35.3",
+    metadataSha256:
+      "7454d50e31670d186e09717f79a02a9528f07279cab4c1ee505e35237f5b99cf",
+    archiveUrl: "https://static.crates.io/crates/tao/tao-0.35.3.crate",
+    archiveSha256:
+      "d1c93047acf68669466a34690ac58cca7010bd1b201e1ec86f1fd0a75d3dd4a9",
+    repository: "https://github.com/tauri-apps/tao",
+    upstreamCommit: "5a14e624c81b7a799728129417e9218be25f17d9",
+    advisory: "RUSTSEC-2026-0717",
+    patchUrl: "https://github.com/tauri-apps/tao/pull/1351",
+    patchCommit: "9f977dde177e95c83275b852d32d627881eef06c",
+    mergeCommit: "3fcda65f3f5a7c9ad164a622d2b98e4b5e313554",
+    patchFiles: Object.freeze([
+      Object.freeze({
+        path: "src/platform_impl/linux/event_loop.rs",
+        originalSha256:
+          "2143e1ddd7020697013a278f30dd0c5ca09ed2b84026d4fc75f9d7875dae68be",
+        patchedSha256:
+          "b6f4e5ec8d97ec943f741746044add14987dc781234d42569f064773cb95809c",
+      }),
+      Object.freeze({
+        path: "src/platform_impl/linux/window.rs",
+        originalSha256:
+          "49250445f2290c66364c1972e3fa516609872ecb71a2fbf8f5d9399f4dda9fba",
+        patchedSha256:
+          "4cfb1ab4e9a4e409459999f6772b8d4667b699663824a878f1cf953ff07feefd",
+      }),
+    ]),
+    declaredLicense: "Apache-2.0",
+    authors: Object.freeze([
+      "Tauri Programme within The Commons Conservancy",
+      "The winit contributors",
+    ]),
+    licenseFiles: Object.freeze(["LICENSE"]),
+    metadataFileCount: 119,
+    additionalFiles: Object.freeze([]),
+    patchedAdvisories: Object.freeze(["RUSTSEC-2026-0717"]),
+    patchKind: "tao-official-backport",
+  }),
 ]);
 
 const firstPartyManifests = Object.freeze({
@@ -214,8 +256,19 @@ export function isFirstPartyCargoPackage(packageEntry, { root } = {}) {
   }
 }
 
+function registeredPatchFiles(entry) {
+  return entry.patchFiles ?? [
+    {
+      path: entry.patchPath,
+      originalSha256: entry.originalSha256,
+      patchedSha256: entry.patchedSha256,
+    },
+  ];
+}
+
 function assertRegisteredMetadata(metadata, entry) {
   const patch = metadata.patch?.files;
+  const expectedPatchFiles = registeredPatchFiles(entry);
   if (
     metadata.schemaVersion !== 1 ||
     metadata.name !== entry.name ||
@@ -226,11 +279,19 @@ function assertRegisteredMetadata(metadata, entry) {
     metadata.upstream?.repository !== entry.repository ||
     metadata.upstream?.gitCommit !== entry.upstreamCommit ||
     !Array.isArray(patch) ||
-    patch.length !== 1 ||
-    patch[0].path !== entry.patchPath ||
-    patch[0].originalSha256 !== entry.originalSha256 ||
-    patch[0].patchedSha256 !== entry.patchedSha256 ||
-    metadata.files?.[entry.patchPath] !== entry.originalSha256 ||
+    patch.length !== expectedPatchFiles.length ||
+    expectedPatchFiles.some((expected, index) => {
+      const actual = patch[index];
+      return (
+        actual?.path !== expected.path ||
+        actual?.originalSha256 !== expected.originalSha256 ||
+        actual?.patchedSha256 !== expected.patchedSha256
+      );
+    }) ||
+    expectedPatchFiles.some(
+      ({ path, originalSha256 }) =>
+        metadata.files?.[path] !== originalSha256,
+    ) ||
     Object.keys(metadata.files ?? {}).length !== entry.metadataFileCount ||
     JSON.stringify(Object.keys(metadata.additionalFiles ?? {}).sort()) !==
       JSON.stringify([...entry.additionalFiles].sort()) ||
@@ -261,9 +322,118 @@ function assertRegisteredMetadata(metadata, entry) {
       "Tauri metadata differs from the Store compatibility registration.",
     );
   }
+  if (
+    entry.patchKind === "tao-official-backport" &&
+    (metadata.patch?.advisory !== entry.advisory ||
+      metadata.patch?.url !== entry.patchUrl ||
+      metadata.patch?.commit !== entry.patchCommit ||
+      metadata.patch?.mergeCommit !== entry.mergeCommit)
+  ) {
+    throw new Error(
+      "Tao metadata differs from the official security backport registration.",
+    );
+  }
 }
 
 function assertReviewedPatch(directory, registration) {
+  if (registration.patchKind === "tao-official-backport") {
+    const expected = new Map(
+      registeredPatchFiles(registration).map((file) => [file.path, file]),
+    );
+    let eventLoop = decodeUtf8(
+      readFileSync(
+        checkedPath(
+          directory,
+          "src/platform_impl/linux/event_loop.rs",
+          "file",
+        ),
+      ),
+    );
+    eventLoop = replaceExactlyOnce(
+      eventLoop,
+      `          if !display.is_null() {
+            display_handle.display = display as _;
+            display_handle.screen = (xlib.XDefaultScreen)(display) as _;
+          }`,
+      `          display_handle.display = display as _;
+          display_handle.screen = (xlib.XDefaultScreen)(display) as _;`,
+    );
+    eventLoop = replaceExactlyOnce(
+      eventLoop,
+      "      let display = std::ptr::NonNull::new(display).ok_or(rwh_06::HandleError::Unavailable)?;",
+      "      let display = unsafe { std::ptr::NonNull::new_unchecked(display) };",
+    );
+    eventLoop = replaceExactlyOnce(
+      eventLoop,
+      `          let display_ptr = (xlib.XOpenDisplay)(std::ptr::null());
+          if let Some(display) = std::ptr::NonNull::new(display_ptr as *mut std::ffi::c_void) {
+            let screen = (xlib.XDefaultScreen)(display.as_ptr() as *mut _) as _;
+            let display_handle = rwh_06::XlibDisplayHandle::new(Some(display), screen);
+            return Ok(rwh_06::RawDisplayHandle::Xlib(display_handle));
+          }
+        }
+        Err(rwh_06::HandleError::Unavailable)`,
+      `          let display = (xlib.XOpenDisplay)(std::ptr::null());
+          let screen = (xlib.XDefaultScreen)(display) as _;
+          let display = std::ptr::NonNull::new_unchecked(display as _);
+          let display_handle = rwh_06::XlibDisplayHandle::new(Some(display), screen);
+          Ok(rwh_06::RawDisplayHandle::Xlib(display_handle))
+        } else {
+          Err(rwh_06::HandleError::Unavailable)
+        }`,
+    );
+    let window = decodeUtf8(
+      readFileSync(
+        checkedPath(directory, "src/platform_impl/linux/window.rs", "file"),
+      ),
+    );
+    let restoredWindow = replaceExactlyOnce(
+      replaceExactlyOnce(
+        replaceExactlyOnce(
+          window,
+          `          if !display.is_null() {
+            display_handle.display = display as _;
+            display_handle.screen = (xlib.XDefaultScreen)(display) as _;
+          }`,
+          `          display_handle.display = display as _;
+          display_handle.screen = (xlib.XDefaultScreen)(display) as _;`,
+        ),
+        "      let display = std::ptr::NonNull::new(display).ok_or(rwh_06::HandleError::Unavailable)?;",
+        "      let display = unsafe { std::ptr::NonNull::new_unchecked(display) };",
+      ),
+      `      unsafe {
+        if let Ok(xlib) = x11_dl::xlib::Xlib::open() {
+          let display_ptr = (xlib.XOpenDisplay)(std::ptr::null());
+          if let Some(display) = std::ptr::NonNull::new(display_ptr as *mut std::ffi::c_void) {
+            let screen = (xlib.XDefaultScreen)(display.as_ptr() as *mut _) as _;
+            let display_handle = rwh_06::XlibDisplayHandle::new(Some(display), screen);
+            return Ok(rwh_06::RawDisplayHandle::Xlib(display_handle));
+          }
+        }
+        Err(rwh_06::HandleError::Unavailable)`,
+      `      if let Ok(xlib) = x11_dl::xlib::Xlib::open() {
+        unsafe {
+          let display = (xlib.XOpenDisplay)(std::ptr::null());
+          let screen = (xlib.XDefaultScreen)(display) as _;
+          let display = std::ptr::NonNull::new_unchecked(display as _);
+          let display_handle = rwh_06::XlibDisplayHandle::new(Some(display), screen);
+          Ok(rwh_06::RawDisplayHandle::Xlib(display_handle))
+        }
+      } else {
+        Err(rwh_06::HandleError::Unavailable)`,
+    );
+    for (const [file, content] of [
+      ["src/platform_impl/linux/event_loop.rs", eventLoop],
+      ["src/platform_impl/linux/window.rs", restoredWindow],
+    ]) {
+      if (sha256(content) !== expected.get(file)?.originalSha256) {
+        throw new Error(
+          `Vendored ${registration.name} changes do not reconstruct the pinned upstream source.`,
+        );
+      }
+    }
+    return;
+  }
   let original = decodeUtf8(
     readFileSync(checkedPath(directory, registration.patchPath, "file")),
   );

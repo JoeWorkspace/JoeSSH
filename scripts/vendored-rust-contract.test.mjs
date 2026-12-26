@@ -24,6 +24,7 @@ import {
 const repositoryRoot = resolve(import.meta.dirname, "..");
 const packagePath = "vendor/glib-0.18.5";
 const tauriPackagePath = "vendor/tauri-2.11.2";
+const taoPackagePath = "vendor/tao-0.35.3";
 const identity = Object.freeze({ name: "glib", version: "0.18.5" });
 const tauriIdentity = Object.freeze({ name: "tauri", version: "2.11.2" });
 
@@ -34,6 +35,9 @@ function fixture(t) {
     recursive: true,
   });
   cpSync(join(repositoryRoot, tauriPackagePath), join(root, tauriPackagePath), {
+    recursive: true,
+  });
+  cpSync(join(repositoryRoot, taoPackagePath), join(root, taoPackagePath), {
     recursive: true,
   });
   t.after(() => {
@@ -64,9 +68,10 @@ function changeMetadata(root, mutate) {
 
 test("verifies the real official backport, license and registry audit identity", () => {
   const records = verifyVendoredRustPackages(repositoryRoot);
-  assert.equal(records.length, 2);
+  assert.equal(records.length, 3);
   const record = records.find(({ name }) => name === "glib");
   const tauri = records.find(({ name }) => name === "tauri");
+  const tao = records.find(({ name }) => name === "tao");
   assert.ok(record);
   assert.ok(tauri);
   assert.equal(record.declaredLicense, "MIT");
@@ -98,6 +103,19 @@ test("verifies the real official backport, license and registry audit identity",
     "LICENSE_APACHE-2.0",
     "LICENSE_MIT",
   ]);
+  assert.ok(tao);
+  assert.equal(tao.declaredLicense, "Apache-2.0");
+  assert.equal(Object.keys(tao.fileHashes).length, 120);
+  assert.equal(Object.keys(tao.metadata.files).length, 119);
+  assert.deepEqual(tao.registryPackage, {
+    name: "tao",
+    version: "0.35.3",
+    source: "registry+https://github.com/rust-lang/crates.io-index",
+    checksum:
+      "d1c93047acf68669466a34690ac58cca7010bd1b201e1ec86f1fd0a75d3dd4a9",
+  });
+  assert.deepEqual(tao.patchedAdvisories, ["RUSTSEC-2026-0717"]);
+  assert.deepEqual(tao.metadata.licenseFiles, ["LICENSE"]);
 });
 
 test("byte-pinned vendor trees are excluded from automatic formatting", () => {
@@ -107,7 +125,7 @@ test("byte-pinned vendor trees are excluded from automatic formatting", () => {
       .map((line) => line.trim())
       .filter((line) => line && !line.startsWith("#")),
   );
-  for (const path of [packagePath, tauriPackagePath]) {
+  for (const path of [packagePath, tauriPackagePath, taoPackagePath]) {
     assert.ok(
       ignored.has(`${path}/**`),
       `${path} must stay byte-for-byte excluded from Prettier.`,
@@ -362,11 +380,13 @@ test("CLI reports public provenance without disclosing absolute checkout paths",
   );
   assert.equal(result.status, 0, result.stderr);
   const records = JSON.parse(result.stdout);
-  assert.equal(records.length, 2);
+  assert.equal(records.length, 3);
   assert.equal(records[0].name, "glib");
   assert.deepEqual(records[0].patchedAdvisories, ["RUSTSEC-2024-0429"]);
   assert.equal(records[1].name, "tauri");
   assert.deepEqual(records[1].patchedAdvisories, []);
+  assert.equal(records[2].name, "tao");
+  assert.deepEqual(records[2].patchedAdvisories, ["RUSTSEC-2026-0717"]);
   assert.equal(result.stdout.includes(repositoryRoot), false);
   assert.equal(Object.hasOwn(records[0], "directory"), false);
 });

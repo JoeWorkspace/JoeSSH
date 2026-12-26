@@ -313,6 +313,7 @@ export function checkWindowsInviteBeta(rootPath = defaultRoot) {
       '["Cargo.lock", ["--deny", "warnings"]]',
       '["--deny", "unsound", "--deny", "yanked"]',
       '["vendored:glib@0.18.5", ["--deny", "yanked"]]',
+      '["vendored:tao@0.35.3", ["--deny", "yanked"]]',
     ].every((fragment) => rustAuditTransport.includes(fragment)) &&
       !/--(?:no-fetch|no-yanked|stale|quiet)\b/.test(
         `${rustAdvisoryGate}\n${rustAuditTransport}`,

@@ -204,6 +204,7 @@ test("pins known scope denials while leaving advisory acceptance to the caller",
       "unmaintained",
     ],
     ["vendored:glib@0.18.5", ["yanked"], "unsound"],
+    ["vendored:tao@0.35.3", ["yanked"], "unsound"],
     ["vendored:tauri@2.11.2", ["warnings"], null],
   ]) {
     const { runAudit, calls } = successfulRunner(root, (result, args) => {
