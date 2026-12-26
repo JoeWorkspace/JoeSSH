@@ -278,15 +278,6 @@
     {
       "ecosystem": "cargo",
       "name": "pageant",
-      "version": "0.2.1",
-      "declaredLicense": "Apache-2.0",
-      "selectedLicense": "Apache-2.0",
-      "checksum": "4f3a5ae18f65a85c67a77d18d42d3606c07948e3c17c1e5f74852b26589e88a5",
-      "review": "Exact Cargo.lock package reviewed because its crates.io archive contains no LICENSE/COPYING file; use only the pinned official SPDX body and retain any archive NOTICE/COPYRIGHT evidence."
-    },
-    {
-      "ecosystem": "cargo",
-      "name": "pageant",
       "version": "0.2.5",
       "declaredLicense": "Apache-2.0",
       "selectedLicense": "Apache-2.0",
