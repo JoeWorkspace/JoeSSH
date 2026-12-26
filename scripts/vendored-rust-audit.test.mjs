@@ -71,6 +71,39 @@ test("accounts only for the verified official backport without changing the raw 
   assert.equal(report.warnings.unsound.length, 1);
 });
 
+test("accounts only for the verified Tao security backport without changing the raw report", () => {
+  const f = fixture();
+  f.verified = {
+    name: "tao",
+    version: "0.35.3",
+    registryPackage: {
+      name: "tao",
+      version: "0.35.3",
+      source: "registry+https://github.com/rust-lang/crates.io-index",
+      checksum:
+        "d1c93047acf68669466a34690ac58cca7010bd1b201e1ec86f1fd0a75d3dd4a9",
+    },
+    patchedAdvisories: ["RUSTSEC-2026-0717"],
+  };
+  f.report.warnings.unsound[0] = {
+    kind: "unsound",
+    package: { ...f.verified.registryPackage },
+    advisory: {
+      id: "RUSTSEC-2026-0717",
+      package: "tao",
+      informational: "unsound",
+      cvss: null,
+      withdrawn: null,
+      url: "https://github.com/tauri-apps/tao/issues/1347",
+    },
+    versions: { patched: [">=0.37.2"], unaffected: ["<0.13.0"] },
+  };
+  const assessment = assessVendoredRustAudit(f.report, f.verified);
+  assert.deepEqual(assessment.errors, []);
+  assert.deepEqual(assessment.backports, ["RUSTSEC-2026-0717 tao@0.35.3"]);
+  assert.equal(f.report.warnings.unsound.length, 1);
+});
+
 test("audits an unmodified advisory identity for a compatibility-only patch", () => {
   const verified = {
     name: "tauri",

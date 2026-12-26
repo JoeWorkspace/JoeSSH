@@ -72,19 +72,19 @@ export function verifyResolvedRustSources(run = spawnSync) {
     }
     if (
       manifest === "apps/desktop/src-tauri/Cargo.toml" &&
-      (graphPackages.length !== 2 ||
+      (graphPackages.length !== 3 ||
         JSON.stringify(graphPackages.map(({ name }) => name).sort()) !==
-          JSON.stringify(["glib", "tauri"]))
+          JSON.stringify(["glib", "tao", "tauri"]))
     )
       throw new Error(
-        "The resolved Tauri graph must contain the registered GLib and Tauri sources",
+        "The resolved Tauri graph must contain the registered GLib, Tao and Tauri sources",
       );
     verified.push(...graphPackages);
   }
   if (
-    verified.length !== 2 ||
+    verified.length !== 3 ||
     JSON.stringify(verified.map(({ name }) => name).sort()) !==
-      JSON.stringify(["glib", "tauri"])
+      JSON.stringify(["glib", "tao", "tauri"])
   )
     throw new Error("Unexpected vendored packages in Rust workspaces");
   return verified;

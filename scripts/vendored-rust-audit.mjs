@@ -24,7 +24,10 @@ export function assessVendoredRustAudit(report, verified) {
       (warning) => {
         const advisory = warning?.advisory;
         const dependency = warning?.package;
-        const patched =
+        const sameDependency = ["name", "version", "source", "checksum"].every(
+          (key) => dependency?.[key] === expected[key],
+        );
+        const patchedGlib =
           verified.name === "glib" &&
           verified.version === "0.18.5" &&
           verified.patchedAdvisories?.includes("RUSTSEC-2024-0429") &&
@@ -40,9 +43,25 @@ export function assessVendoredRustAudit(report, verified) {
               patched: [">=0.20.0"],
               unaffected: ["<0.15.0"],
             }) &&
-          ["name", "version", "source", "checksum"].every(
-            (key) => dependency?.[key] === expected[key],
-          );
+          sameDependency;
+        const patchedTao =
+          verified.name === "tao" &&
+          verified.version === "0.35.3" &&
+          verified.patchedAdvisories?.includes("RUSTSEC-2026-0717") &&
+          warning.kind === "unsound" &&
+          advisory?.id === "RUSTSEC-2026-0717" &&
+          advisory.package === "tao" &&
+          advisory.informational === "unsound" &&
+          advisory.cvss === null &&
+          advisory.withdrawn === null &&
+          advisory.url === "https://github.com/tauri-apps/tao/issues/1347" &&
+          JSON.stringify(warning.versions) ===
+            JSON.stringify({
+              patched: [">=0.37.2"],
+              unaffected: ["<0.13.0"],
+            }) &&
+          sameDependency;
+        const patched = patchedGlib || patchedTao;
         if (patched)
           backports.push(
             `${advisory.id} ${dependency.name}@${dependency.version}`,
@@ -54,7 +73,7 @@ export function assessVendoredRustAudit(report, verified) {
   const assessment = assessRustAuditReport(remaining, "Cargo.lock");
   if (backports.length !== 1)
     assessment.errors.push(
-      "The verified GLib backport must match exactly one unchanged upstream advisory",
+      `The verified ${verified.name} backport must match exactly one unchanged upstream advisory`,
     );
   if (report?.lockfile?.["dependency-count"] !== 1)
     assessment.errors.push(

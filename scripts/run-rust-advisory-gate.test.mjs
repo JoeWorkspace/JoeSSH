@@ -20,12 +20,14 @@ const scopes = [
   "Cargo.lock",
   "apps/desktop/src-tauri/Cargo.lock",
   "vendored:glib@0.18.5",
+  "vendored:tao@0.35.3",
   "vendored:tauri@2.11.2",
 ];
 const vendors = verifyVendoredRustPackages(resolve(import.meta.dirname, ".."));
 const glib = vendors.find(({ name }) => name === "glib");
+const tao = vendors.find(({ name }) => name === "tao");
 const tauri = vendors.find(({ name }) => name === "tauri");
-const resolveSources = () => [glib, tauri];
+const resolveSources = () => [glib, tao, tauri];
 
 function metadataFor(manifest) {
   const packages = [
@@ -49,6 +51,12 @@ function metadataFor(manifest) {
       source: null,
       manifest_path: resolve(tauri.directory, "Cargo.toml"),
     });
+    packages.push({
+      name: "tao",
+      version: "0.35.3",
+      source: null,
+      manifest_path: resolve(tao.directory, "Cargo.toml"),
+    });
   }
   return { resolve: {}, packages };
 }
@@ -66,7 +74,7 @@ test("verifies the resolved source paths in both independent Rust workspaces", (
   ]);
   assert.deepEqual(
     verified.map(({ name }) => name),
-    ["glib", "tauri"],
+    ["glib", "tauri", "tao"],
   );
 });
 
@@ -117,6 +125,22 @@ function cleanResult(scope) {
           url: "https://github.com/gtk-rs/gtk-rs-core/pull/1343",
         },
         versions: { patched: [">=0.20.0"], unaffected: ["<0.15.0"] },
+      },
+    ];
+  if (scope === "vendored:tao@0.35.3")
+    report.warnings.unsound = [
+      {
+        kind: "unsound",
+        package: tao.registryPackage,
+        advisory: {
+          id: "RUSTSEC-2026-0717",
+          package: "tao",
+          informational: "unsound",
+          cvss: null,
+          withdrawn: null,
+          url: "https://github.com/tauri-apps/tao/issues/1347",
+        },
+        versions: { patched: [">=0.37.2"], unaffected: ["<0.13.0"] },
       },
     ];
   return {

@@ -43,3 +43,4 @@ path = "../../../vendor/glib-0.18.5/tests/variant_str_iter.rs"
 # upstream RUSTSEC-2024-0429 fix until Tauri can use the maintained GTK stack.
 [patch.crates-io]
 glib = { path = "../../../vendor/glib-0.18.5" }
+tao = { path = "../../../vendor/tao-0.35.3" }

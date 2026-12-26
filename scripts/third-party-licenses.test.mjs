@@ -1485,7 +1485,7 @@ test("license generation verifies vendor files before collecting their text", (t
 });
 
 function addVendoredLicenseFixture(root) {
-  for (const directory of ["glib-0.18.5", "tauri-2.11.2"]) {
+  for (const directory of ["glib-0.18.5", "tao-0.35.3", "tauri-2.11.2"]) {
     cpSync(
       join(repositoryRoot, "vendor", directory),
       join(root, "vendor", directory),
@@ -1500,7 +1500,12 @@ function addVendoredLicenseFixture(root) {
     name: "tauri",
     version: "2.11.2",
   });
+  const taoRecord = verifyVendoredRustPackage(root, {
+    name: "tao",
+    version: "0.35.3",
+  });
   const id = `path+file:///${root.replaceAll("\\", "/")}/vendor/glib-0.18.5#glib@0.18.5`;
+  const taoId = `path+file:///${root.replaceAll("\\", "/")}/vendor/tao-0.35.3#tao@0.35.3`;
   const tauriId = `path+file:///${root.replaceAll("\\", "/")}/vendor/tauri-2.11.2#tauri@2.11.2`;
   for (const path of ["Cargo.lock", "apps/desktop/src-tauri/Cargo.lock"]) {
     const tauriLockEntry = path.startsWith("apps/desktop/")
@@ -1510,6 +1515,12 @@ function addVendoredLicenseFixture(root) {
       join(root, path),
       `\n[[package]]\nname = "glib"\nversion = "0.18.5"\n${tauriLockEntry}`,
     );
+    if (path.startsWith("apps/desktop/")) {
+      appendFileSync(
+        join(root, path),
+        '\n[[package]]\nname = "tao"\nversion = "0.35.3"\n',
+      );
+    }
   }
   for (const path of [
     "reports/internal/release-inputs/cargo-metadata.json",
@@ -1547,6 +1558,21 @@ function addVendoredLicenseFixture(root) {
         .find((node) => node.id === metadata.workspace_members[0])
         .deps.push({ pkg: tauriId, dep_kinds: [{ kind: null }] });
       metadata.resolve.nodes.push({ id: tauriId, deps: [] });
+      metadata.packages.push({
+        id: taoId,
+        name: "tao",
+        version: "0.35.3",
+        source: null,
+        license: "Apache-2.0",
+        license_file: null,
+        authors: taoRecord.authors,
+        repository: taoRecord.repository,
+        manifest_path: join(taoRecord.directory, "Cargo.toml"),
+      });
+      metadata.resolve.nodes
+        .find((node) => node.id === metadata.workspace_members[0])
+        .deps.push({ pkg: taoId, dep_kinds: [{ kind: null }] });
+      metadata.resolve.nodes.push({ id: taoId, deps: [] });
     }
     writeJson(join(root, path), metadata);
   }
@@ -1570,6 +1596,12 @@ function addVendoredLicenseFixture(root) {
             license: "Apache-2.0 OR MIT",
           },
           tauriRecord,
+        ),
+      );
+      sbom.components.push(
+        buildVendoredCargoComponent(
+          { name: "tao", version: "0.35.3", license: "Apache-2.0" },
+          taoRecord,
         ),
       );
     }
