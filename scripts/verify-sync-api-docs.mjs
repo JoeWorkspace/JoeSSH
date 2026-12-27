@@ -22,6 +22,7 @@ const syncConfigGuardPath = resolve(
   "smoke-sync-config-guard.mjs",
 );
 const sourcePath = resolve(root, "services", "sync", "src", "main.rs");
+const rateLimitSourcePath = resolve(root, "services", "sync", "src", "rate_limit.rs");
 const configSourcePath = resolve(root, "services", "sync", "src", "config.rs");
 
 const docs = readFileSync(docsPath, "utf8");
@@ -30,6 +31,7 @@ const dockerignore = readFileSync(dockerignorePath, "utf8");
 const packageJson = readFileSync(packageJsonPath, "utf8");
 const qaChecklist = readFileSync(qaChecklistPath, "utf8");
 const source = readFileSync(sourcePath, "utf8");
+const rateLimitSource = readFileSync(rateLimitSourcePath, "utf8");
 const configSource = readFileSync(configSourcePath, "utf8");
 const selfHosting = readFileSync(selfHostingPath, "utf8");
 const systemd = readFileSync(systemdPath, "utf8");
@@ -208,36 +210,84 @@ const checks = [
       /Err\(primary_error\) => \{[\s\S]*downcast_ref::<UnsupportedLedgerSchemaVersion>\(\)[\s\S]*return Err\(primary_error\)[\s\S]*if backup_path\.exists\(\)/,
   },
   {
+    label: "Rust source indexes latest entity sequences for conflict checks",
+    source: source,
+    pattern:
+      /entity_latest_sequences: HashMap[\s\S]*store\.entity_latest_sequences\.clear\(\)[\s\S]*store\.entity_changed_after\(&change\.entity_type, &change\.entity_id, base_sequence\)[\s\S]*fn entity_changed_after/,
+  },
+  {
+    label: "Rust source indexes latest device changes for admin snapshots",
+    source: source,
+    pattern:
+      /device_latest_changes: HashMap[\s\S]*store\.device_latest_changes\.clear\(\)[\s\S]*self\.device_latest_changes\.insert\([\s\S]*fn admin_device_record[\s\S]*device_latest_changes\.get\(&device\.device_id\)/,
+  },
+  {
+    label: "Rust admin audit snapshots bound history before sorting",
+    source: source,
+    pattern:
+      /fn admin_audit_events[\s\S]*changes[\s\S]*take\(AUDIT_EVENT_LIMIT\)[\s\S]*audit_log[\s\S]*take\(AUDIT_EVENT_LIMIT\)[\s\S]*events\.sort_by/,
+  },
+  {
+    label: "Rust source uses sequence partitioning for pull pages",
+    source: source,
+    pattern:
+      /partition_point\(\|change\| change\.sequence <= since_sequence\)[\s\S]*take_while\(\|change\| change\.sequence <= page_end_sequence\)/,
+  },
+  {
+    label: "Rust source retains processed IDs for the complete stored ledger",
+    source: source,
+    pattern:
+      /fn accept_change[\s\S]*processed_change_ids\.insert\(change\.id\)[\s\S]*self\.changes\.push[\s\S]*fn entity_changed_after/,
+  },
+  {
+    label: "Rate limiter recovers poisoned state and caps active client windows",
+    source: rateLimitSource,
+    pattern:
+      /unwrap_or_else\(\|poisoned\|[\s\S]*clear_poison\(\)[\s\S]*clients\.len\(\) >= EVICTION_THRESHOLD[\s\S]*return false/,
+  },
+  {
+    label: "Rust source offloads synchronous ledger work from async workers",
+    source: source,
+    pattern:
+      /ledger_gate: Arc<Semaphore>[\s\S]*fn run_ledger_blocking[\s\S]*spawn_blocking[\s\S]*async fn register_device[\s\S]*run_ledger_blocking[\s\S]*async fn push_changes[\s\S]*run_ledger_blocking[\s\S]*async fn pull_changes[\s\S]*run_ledger_blocking/,
+  },
+  {
+    label: "Rust readiness rejects symlinked ledger targets before probing",
+    source: source,
+    pattern:
+      /fn storage_readiness[\s\S]*check_ledger_target\(target\)[\s\S]*fn check_ledger_target[\s\S]*symlink_metadata[\s\S]*is_file\(\)/,
+  },
+  {
     label:
       "Rust source writes the current ledger schema version on persistence",
     source: source,
     pattern:
-      /let mut persisted_store = store\.clone\(\);[\s\S]*persisted_store\.schema_version = SYNC_LEDGER_SCHEMA_VERSION[\s\S]*serialize_store_for_persistence\(&persisted_store\)/,
+      /fn serialize_store_for_persistence\(store: &SyncStore\)[\s\S]*let mut persisted_store = store\.clone\(\);[\s\S]*persisted_store\.schema_version = SYNC_LEDGER_SCHEMA_VERSION[\s\S]*serde_json::to_vec_pretty\(&persisted_store\)/,
   },
   {
     label: "Rust source persists register and accepted push mutations",
     source: source,
     pattern:
-      /async fn register_device[\s\S]*persist_store\(\s*state\.storage_path\.as_deref\(\),\s*&store,\s*state\.max_ledger_bytes,\s*\)[\s\S]*async fn push_changes[\s\S]*persist_store\(\s*state\.storage_path\.as_deref\(\),\s*&store,\s*state\.max_ledger_bytes,\s*\)/,
+      /async fn register_device[\s\S]*persist_store\(\s*state\.storage_path\.as_deref\(\),\s*&persisted_bytes,\s*state\.max_ledger_bytes,\s*\)[\s\S]*async fn push_changes[\s\S]*persist_store\(\s*state\.storage_path\.as_deref\(\),\s*&persisted_bytes,\s*state\.max_ledger_bytes,\s*\)/,
   },
   {
     label: "Rust source rolls back register mutations when persistence fails",
     source: source,
     pattern:
-      /async fn register_device[\s\S]*let previous_store = store\.clone\(\);[\s\S]*persist_store\(\s*state\.storage_path\.as_deref\(\),\s*&store,\s*state\.max_ledger_bytes,\s*\)[\s\S]*\*store = previous_store;[\s\S]*storage_error_response\(error\)[\s\S]*async fn admin_snapshot/,
+      /async fn register_device[\s\S]*let previous_store = store\.clone\(\);[\s\S]*persist_store\(\s*state\.storage_path\.as_deref\(\),\s*&persisted_bytes,\s*state\.max_ledger_bytes,\s*\)[\s\S]*\*store = previous_store;[\s\S]*storage_error_response\(error\)[\s\S]*async fn admin_snapshot/,
   },
   {
     label:
       "Rust source rolls back push mutations and change IDs when persistence fails",
     source: source,
     pattern:
-      /async fn push_changes[\s\S]*previous_store = Some\(store\.clone\(\)\);[\s\S]*store\.accept_change\(request\.device_id, change\);[\s\S]*persist_store\(\s*state\.storage_path\.as_deref\(\),\s*&store,\s*state\.max_ledger_bytes,\s*\)[\s\S]*\*store = previous;[\s\S]*storage_error_response\(error\)[\s\S]*async fn pull_changes/,
+      /async fn push_changes[\s\S]*previous_store = Some\(store\.clone\(\)\);[\s\S]*store\.accept_change\(request\.device_id, change\);[\s\S]*persist_store\(\s*state\.storage_path\.as_deref\(\),\s*&persisted_bytes,\s*state\.max_ledger_bytes,\s*\)[\s\S]*\*store = previous;[\s\S]*storage_error_response\(error\)[\s\S]*async fn pull_changes/,
   },
   {
     label: "Rust source enforces JSON ledger quotas before accepting mutations",
     source: source,
     pattern:
-      /request\.changes\.len\(\) > state\.max_push_changes[\s\S]*store\.changes\.len\(\) >= state\.max_stored_changes[\s\S]*store_exceeds_ledger_byte_limit\(&store, state\.max_ledger_bytes\)/,
+      /request\.changes\.len\(\) > state\.max_push_changes[\s\S]*store\.changes\.len\(\) >= state\.max_stored_changes[\s\S]*serialize_store_for_persistence\(&store\)[\s\S]*persisted_bytes\.len\(\) as u64 > state\.max_ledger_bytes/,
   },
   {
     label:
@@ -312,14 +362,14 @@ const checks = [
       "Rust source bounds persisted audit log while preserving sync history",
     source: source,
     pattern:
-      /const AUDIT_LOG_RETENTION: usize = 10_000;[\s\S]*fn record_audit_event\(&mut self, event: StoredAuditEvent\)[\s\S]*self\.prune_audit_log\(\);[\s\S]*fn accept_change\(&mut self, device_id: Uuid, change: SyncChange\)[\s\S]*self\.changes\.push[\s\S]*self\.prune_processed_ids\(\);/,
+      /const AUDIT_LOG_RETENTION: usize = 10_000;[\s\S]*fn record_audit_event\(&mut self, event: StoredAuditEvent\)[\s\S]*self\.prune_audit_log\(\);[\s\S]*fn accept_change\(&mut self, device_id: Uuid, change: SyncChange\)[\s\S]*self\.processed_change_ids\.insert[\s\S]*self\.changes\.push/,
   },
   {
     label:
       "Rust source tests audit log retention and processed change id pruning",
     source: source,
     pattern:
-      /accept_change_prunes_processed_change_ids_without_trimming_changes[\s\S]*audit_log_retention_is_bounded_before_persisting[\s\S]*admin_snapshot_returns_recent_audit_event_limit_from_bounded_log/,
+      /accept_change_retains_processed_change_ids_for_full_ledger_history[\s\S]*audit_log_retention_is_bounded_before_persisting[\s\S]*admin_snapshot_returns_recent_audit_event_limit_from_bounded_log/,
   },
   {
     label:
@@ -506,6 +556,12 @@ const checks = [
     source: docs,
     pattern:
       /Invalid rate-limit values fail startup[\s\S]*`0` only when an upstream proxy enforces rate limiting/,
+  },
+  {
+    label: "Docs describe the active client-IP rate-limit cap",
+    source: docs,
+    pattern:
+      /caps active[\s\S]*client-IP windows at 1024 entries[\s\S]*rejects new IPs with `429`/,
   },
   {
     label: "Docs include CORS methods and request headers",
