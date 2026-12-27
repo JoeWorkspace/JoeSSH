@@ -1,9 +1,9 @@
 {
   "schemaVersion": 1,
   "lockfile": "apps/desktop/src-tauri/Cargo.lock",
-  "reviewedAt": "2026-12-11",
+  "reviewedAt": "2026-12-27",
   "reviewBy": "2027-03-10",
-  "reason": "Seven exact informational notices remain in the Tauri dependency chain. proc-macro-error arrives through the GTK3 proc-macro path; the five UNIC 0.9 packages arrive through tauri-utils -> urlpattern 0.3; chrono arrives only as an optional dependency of serde_with that no activated feature enables, so it is present in the lockfile but absent from the compiled graph. The sync service and the root workspace no longer depend on chrono at all: they were migrated to time 0.3 and the root Cargo.lock now audits clean. RustSec withdrew ten GTK3 maintenance advisories in commit b266fb89baa88c73c6aaa53e0e87509c80bdf962 on 2026-09-08 after upstream development resumed; those stale registrations were removed. Vulnerabilities, unsoundness, yanked crates and unknown notices remain blocking.",
+  "reason": "Two exact informational notices remain in the Tauri dependency chain. proc-macro-error arrives through the GTK3 proc-macro path; chrono arrives only as an optional dependency of serde_with that no activated feature enables, so it is present in the lockfile but absent from the compiled graph. The five UNIC notices were removed by upgrading the compatible tauri-utils lock entry from 2.9.2 to 2.10.4, which resolves urlpattern 0.6 without changing the vendored Tauri 2.11.2 source. The sync service and the root workspace no longer depend on chrono at all: they were migrated to time 0.3 and the root Cargo.lock now audits clean. RustSec withdrew ten GTK3 maintenance advisories in commit b266fb89baa88c73c6aaa53e0e87509c80bdf962 on 2026-09-08 after upstream development resumed; those stale registrations were removed. Vulnerabilities, unsoundness, yanked crates and unknown notices remain blocking.",
   "notices": [
     {
       "id": "RUSTSEC-2024-0370",
@@ -20,46 +20,6 @@
       "checksum": "c673075a2e0e5f4a1dde27ce9dee1ea4558c7ffe648f576438a20ca1d2acc4b0",
       "source": "registry+https://github.com/rust-lang/crates.io-index",
       "reference": "https://github.com/chronotope/chrono/issues/1768"
-    },
-    {
-      "id": "RUSTSEC-2025-0081",
-      "package": "unic-char-property",
-      "version": "0.9.0",
-      "checksum": "a8c57a407d9b6fa02b4795eb81c5b6652060a15a7903ea981f3d723e6c0be221",
-      "source": "registry+https://github.com/rust-lang/crates.io-index",
-      "reference": "https://github.com/rustsec/advisory-db/issues/2414"
-    },
-    {
-      "id": "RUSTSEC-2025-0075",
-      "package": "unic-char-range",
-      "version": "0.9.0",
-      "checksum": "0398022d5f700414f6b899e10b8348231abf9173fa93144cbc1a43b9793c1fbc",
-      "source": "registry+https://github.com/rust-lang/crates.io-index",
-      "reference": "https://github.com/rustsec/advisory-db/issues/2414"
-    },
-    {
-      "id": "RUSTSEC-2025-0080",
-      "package": "unic-common",
-      "version": "0.9.0",
-      "checksum": "80d7ff825a6a654ee85a63e80f92f054f904f21e7d12da4e22f9834a4aaa35bc",
-      "source": "registry+https://github.com/rust-lang/crates.io-index",
-      "reference": "https://github.com/rustsec/advisory-db/issues/2414"
-    },
-    {
-      "id": "RUSTSEC-2025-0100",
-      "package": "unic-ucd-ident",
-      "version": "0.9.0",
-      "checksum": "e230a37c0381caa9219d67cf063aa3a375ffed5bf541a452db16e744bdab6987",
-      "source": "registry+https://github.com/rust-lang/crates.io-index",
-      "reference": "https://github.com/rustsec/advisory-db/issues/2414"
-    },
-    {
-      "id": "RUSTSEC-2025-0098",
-      "package": "unic-ucd-version",
-      "version": "0.9.0",
-      "checksum": "96bd2f2237fe450fcd0a1d2f5f4e91711124f7857ba2e964247776ebeeb7b0c4",
-      "source": "registry+https://github.com/rust-lang/crates.io-index",
-      "reference": "https://github.com/rustsec/advisory-db/issues/2414"
     }
   ]
 }

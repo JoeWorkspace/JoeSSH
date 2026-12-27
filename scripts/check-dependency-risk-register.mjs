@@ -180,15 +180,25 @@ function readAuditFixture(path) {
 }
 
 function readAuditReport(args, label, auditLevel) {
-  const audit = spawnSync("npm", args, {
+  const audit = spawnSync(...npmCommand(args), {
     cwd: root,
     encoding: "utf8",
-    shell: process.platform === "win32",
+    shell: false,
     timeout: 180_000,
     maxBuffer: 16 * 1024 * 1024,
   });
 
   return parseAuditResult(audit, label, auditLevel);
+}
+
+export function npmCommand(args) {
+  if (process.platform === "win32") {
+    return [
+      process.execPath,
+      [join(dirname(process.execPath), "node_modules", "npm", "bin", "npm-cli.js"), ...args],
+    ];
+  }
+  return ["npm", args];
 }
 
 function verifyOriginalNodeForgeAudit(verified) {
@@ -240,17 +250,16 @@ function verifyOriginalRegistryAudit(inputs, verified, name, assess) {
       JSON.stringify(inputs.lock),
     );
     const audit = spawnSync(
-      "npm",
-      [
+      ...npmCommand([
         "audit",
         "--audit-level=high",
         "--registry=https://registry.npmjs.org",
         "--json",
-      ],
+      ]),
       {
         cwd: directory,
         encoding: "utf8",
-        shell: process.platform === "win32",
+        shell: false,
         timeout: 180_000,
         maxBuffer: 16 * 1024 * 1024,
       },

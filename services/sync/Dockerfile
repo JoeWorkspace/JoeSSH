@@ -1,5 +1,5 @@
 # Build from the repository root:
-#   docker build -f services/sync/Dockerfile -t joessh-sync:0.1.0-beta.10 .
+#   docker build -f services/sync/Dockerfile -t joessh-sync:0.1.0-beta.30 .
 
 FROM rust:1.96.0-bookworm@sha256:5e2214abe154fe26e39f64488952e5c991eeed1d6d6da7cc8381ae83927f0cfc AS build
 WORKDIR /src
