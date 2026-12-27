@@ -376,6 +376,15 @@
     },
     {
       "ecosystem": "cargo",
+      "name": "selectors",
+      "version": "0.38.0",
+      "declaredLicense": "MPL-2.0",
+      "selectedLicense": "MPL-2.0",
+      "checksum": "8adfa1c298912827b8a28b223b3b874357397ae706e6190acd9bf28cee99114d",
+      "review": "Exact Cargo.lock package reviewed because its crates.io archive contains no LICENSE/COPYING file; use only the pinned official SPDX body and retain any archive NOTICE/COPYRIGHT evidence."
+    },
+    {
+      "ecosystem": "cargo",
       "name": "tao-macros",
       "version": "0.1.3",
       "declaredLicense": "MIT OR Apache-2.0",
