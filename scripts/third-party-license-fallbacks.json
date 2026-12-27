@@ -25,15 +25,6 @@
   "reviewedFallbacks": [
     {
       "ecosystem": "cargo",
-      "name": "alloc-no-stdlib",
-      "version": "3.0.0",
-      "declaredLicense": "BSD-3-Clause",
-      "selectedLicense": "BSD-3-Clause",
-      "checksum": "c2fb6cfd47bf496ff64095c20eaba0c201404ee38714d4142fcfa1dc334fcc7a",
-      "review": "Exact Cargo.lock package reviewed because its crates.io archive contains no LICENSE/COPYING file; use only the pinned official SPDX body and retain any archive NOTICE/COPYRIGHT evidence."
-    },
-    {
-      "ecosystem": "cargo",
       "name": "alloc-stdlib",
       "version": "0.2.2",
       "declaredLicense": "BSD-3-Clause",
@@ -390,51 +381,6 @@
       "declaredLicense": "MIT OR Apache-2.0",
       "selectedLicense": "MIT",
       "checksum": "f4e16beb8b2ac17db28eab8bca40e62dbfbb34c0fcdc6d9826b11b7b5d047dfd",
-      "review": "Exact Cargo.lock package reviewed because its crates.io archive contains no LICENSE/COPYING file; use only the pinned official SPDX body and retain any archive NOTICE/COPYRIGHT evidence."
-    },
-    {
-      "ecosystem": "cargo",
-      "name": "unic-char-property",
-      "version": "0.9.0",
-      "declaredLicense": "MIT/Apache-2.0",
-      "selectedLicense": "MIT",
-      "checksum": "a8c57a407d9b6fa02b4795eb81c5b6652060a15a7903ea981f3d723e6c0be221",
-      "review": "Exact Cargo.lock package reviewed because its crates.io archive contains no LICENSE/COPYING file; use only the pinned official SPDX body and retain any archive NOTICE/COPYRIGHT evidence."
-    },
-    {
-      "ecosystem": "cargo",
-      "name": "unic-char-range",
-      "version": "0.9.0",
-      "declaredLicense": "MIT/Apache-2.0",
-      "selectedLicense": "MIT",
-      "checksum": "0398022d5f700414f6b899e10b8348231abf9173fa93144cbc1a43b9793c1fbc",
-      "review": "Exact Cargo.lock package reviewed because its crates.io archive contains no LICENSE/COPYING file; use only the pinned official SPDX body and retain any archive NOTICE/COPYRIGHT evidence."
-    },
-    {
-      "ecosystem": "cargo",
-      "name": "unic-common",
-      "version": "0.9.0",
-      "declaredLicense": "MIT/Apache-2.0",
-      "selectedLicense": "MIT",
-      "checksum": "80d7ff825a6a654ee85a63e80f92f054f904f21e7d12da4e22f9834a4aaa35bc",
-      "review": "Exact Cargo.lock package reviewed because its crates.io archive contains no LICENSE/COPYING file; use only the pinned official SPDX body and retain any archive NOTICE/COPYRIGHT evidence."
-    },
-    {
-      "ecosystem": "cargo",
-      "name": "unic-ucd-ident",
-      "version": "0.9.0",
-      "declaredLicense": "MIT/Apache-2.0",
-      "selectedLicense": "MIT",
-      "checksum": "e230a37c0381caa9219d67cf063aa3a375ffed5bf541a452db16e744bdab6987",
-      "review": "Exact Cargo.lock package reviewed because its crates.io archive contains no LICENSE/COPYING file; use only the pinned official SPDX body and retain any archive NOTICE/COPYRIGHT evidence."
-    },
-    {
-      "ecosystem": "cargo",
-      "name": "unic-ucd-version",
-      "version": "0.9.0",
-      "declaredLicense": "MIT/Apache-2.0",
-      "selectedLicense": "MIT",
-      "checksum": "96bd2f2237fe450fcd0a1d2f5f4e91711124f7857ba2e964247776ebeeb7b0c4",
       "review": "Exact Cargo.lock package reviewed because its crates.io archive contains no LICENSE/COPYING file; use only the pinned official SPDX body and retain any archive NOTICE/COPYRIGHT evidence."
     },
     {
