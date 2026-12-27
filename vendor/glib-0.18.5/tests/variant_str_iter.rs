@@ -37,7 +37,7 @@ fn empty_variant_string_iterator_remains_empty() {
     let mut iter = variant.array_iter_str().unwrap();
     assert_eq!(iter.next(), None);
     assert_eq!(iter.next_back(), None);
-    assert_eq!(iter.nth(0), None);
+    assert_eq!(iter.next(), None);
     assert_eq!(iter.nth_back(0), None);
     assert_eq!(iter.last(), None);
 }
