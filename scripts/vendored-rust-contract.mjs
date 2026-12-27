@@ -17,7 +17,7 @@ const registrations = Object.freeze([
     version: "0.18.5",
     path: "vendor/glib-0.18.5",
     metadataSha256:
-      "faf446bb4c7457d8f202bab947f9fb300e7570abfc49b39ade29cac28748841e",
+      "ab7cdd2f738e64f4e07c2c556ac68589f7d6ca40af1d212f632390b2a34ffe57",
     archiveUrl: "https://static.crates.io/crates/glib/glib-0.18.5.crate",
     archiveSha256:
       "233daaf6e83ae6a12a52055f568f9d7cf4671dabb78ff9560ab6da230ce00ee5",
