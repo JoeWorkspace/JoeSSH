@@ -23,11 +23,19 @@ impl RateLimiter {
     /// Returns true if the request from `ip` is allowed under the current window.
     pub(crate) fn check(&self, ip: IpAddr) -> bool {
         let now = Instant::now();
-        let mut clients = self.clients.lock().expect("rate limiter mutex poisoned");
-        // Opportunistically drop entries whose window has fully expired so the
-        // map cannot grow unbounded across a large/rotating client-IP space.
-        if clients.len() > EVICTION_THRESHOLD {
+        let mut clients = self.clients.lock().unwrap_or_else(|poisoned| {
+            tracing::error!("recovering rate limit counters after a panic");
+            self.clients.clear_poison();
+            poisoned.into_inner()
+        });
+        // Reclaim expired windows before admitting a new client once the map
+        // reaches its cap. Active entries are never evicted because that would
+        // let rotating source IPs reset their windows indefinitely.
+        if !clients.contains_key(&ip) && clients.len() >= EVICTION_THRESHOLD {
             clients.retain(|_, (start, _)| now.duration_since(*start) < self.window);
+            if clients.len() >= EVICTION_THRESHOLD {
+                return false;
+            }
         }
         let entry = clients.entry(ip).or_insert((now, 0));
         if now.duration_since(entry.0) >= self.window {
@@ -60,6 +68,25 @@ const EVICTION_THRESHOLD: usize = 1024;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn poisoned_limiter_recovers_without_resetting_the_window() {
+        let limiter = RateLimiter::new(1, Duration::from_secs(60));
+        let ip = IpAddr::from([203, 0, 113, 7]);
+        assert!(limiter.check(ip));
+        // A poisoned mutex must fail closed and remain usable after recovery.
+        std::thread::scope(|scope| {
+            let result = scope
+                .spawn(|| {
+                    let _guard = limiter.clients.lock().unwrap();
+                    panic!("poison test");
+                })
+                .join();
+            assert!(result.is_err());
+        });
+        assert!(!limiter.check(ip));
+        assert!(!limiter.clients.is_poisoned());
+    }
 
     #[test]
     fn rate_limiter_allows_up_to_limit_then_blocks() {
@@ -103,5 +130,19 @@ mod tests {
         limiter.check(fresh);
         // All previously-tracked IPs were expired and dropped; only `fresh` remains.
         assert_eq!(limiter.tracked_clients(), 1);
+    }
+
+    #[test]
+    fn rate_limiter_rejects_new_clients_when_active_cap_is_full() {
+        let limiter = RateLimiter::new(10, Duration::from_secs(60));
+        let window_start = Instant::now();
+        for i in 0..EVICTION_THRESHOLD {
+            let ip = IpAddr::from(std::net::Ipv4Addr::from(0x0a00_0000 + i as u32));
+            limiter.track_client_for_test(ip, window_start, 1);
+        }
+        let fresh = IpAddr::from(std::net::Ipv4Addr::new(203, 0, 113, 9));
+        assert!(!limiter.check(fresh));
+        assert!(limiter.check(IpAddr::from(std::net::Ipv4Addr::new(10, 0, 0, 0))));
+        assert_eq!(limiter.tracked_clients(), EVICTION_THRESHOLD);
     }
 }

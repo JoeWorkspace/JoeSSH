@@ -113,7 +113,10 @@ By default the service keeps its sync ledger in process memory. Set
 `ATLASTERM_SYNC_RATE_LIMIT` to configure the per-second request rate limit
 (default: 100 requests/second). Requests exceeding the limit receive a
 `429 Too Many Requests` response. Invalid rate-limit values fail startup; set
-`0` only when an upstream proxy enforces rate limiting. Set
+`0` only when an upstream proxy enforces rate limiting. The service caps active
+client-IP windows at 1024 entries and rejects new IPs with `429` until an
+existing window expires, preventing rotating addresses from growing the
+process indefinitely. Set
 `ATLASTERM_SYNC_STORAGE_PATH` to a JSON file path to load and persist registered
 devices, processed change IDs, accepted changes, and the latest cursor across
 service restarts. New ledgers write `schema_version: 1`; ledgers without
