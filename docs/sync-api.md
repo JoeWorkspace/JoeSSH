@@ -32,6 +32,10 @@ established:
   header. It is deliberately not a query parameter: query strings land in
   reverse-proxy access logs, `Referer` headers, and browser history.
 
+Presented secrets must be non-empty and at most 256 UTF-8 bytes. Larger or
+control-character values are rejected before hashing. Newly issued secrets are
+64 lowercase hexadecimal characters.
+
 Secret comparison is constant-time over SHA-256 digests of both sides, so response
 timing does not leak the expected value's length or content. A v0 ledger migrated
 from an earlier release has no digest for its existing devices; those records stay

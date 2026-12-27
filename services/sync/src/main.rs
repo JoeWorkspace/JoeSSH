@@ -49,6 +49,7 @@ const AUDIT_LOG_RETENTION: usize = 10_000;
 const MAX_SYNC_APP_VERSION_CHARS: usize = 64;
 const MAX_SYNC_DISPLAY_NAME_CHARS: usize = 128;
 const MAX_SYNC_ENTITY_TOKEN_CHARS: usize = 128;
+const MAX_DEVICE_SECRET_BYTES: usize = 256;
 const PROCESSED_ID_RETENTION: u64 = 100_000;
 const SYNC_LEDGER_SCHEMA_VERSION: u32 = 1;
 
@@ -1645,6 +1646,24 @@ async fn pull_changes(
         Err(error) => return (StatusCode::BAD_REQUEST, Json(error)).into_response(),
     };
 
+    let presented_secret = match headers.get(DEVICE_SECRET_HEADER) {
+        Some(value) => match value.to_str() {
+            Ok(value) if validate_device_secret(value).is_ok() => Some(value),
+            Ok(_) | Err(_) => {
+                state
+                    .metrics
+                    .sync_auth_failures
+                    .fetch_add(1, Ordering::Relaxed);
+                return auth_error(
+                    StatusCode::FORBIDDEN,
+                    "device_secret_invalid",
+                    "device secret header must be non-empty, valid UTF-8, and at most 256 bytes",
+                );
+            }
+        },
+        None => None,
+    };
+
     let store = state.store.lock().expect("sync store mutex poisoned");
 
     if !store.is_registered_device(query.device_id) {
@@ -1664,24 +1683,6 @@ async fn pull_changes(
     // enumeration oracle, and the secret is what turns `device_id` from a
     // public label into an identity. The secret travels in a header rather than
     // the query string so it never reaches access logs or `Referer` headers.
-    let presented_secret = match headers.get(DEVICE_SECRET_HEADER) {
-        Some(value) => match value.to_str() {
-            Ok(value) => Some(value),
-            Err(_) => {
-                state
-                    .metrics
-                    .sync_auth_failures
-                    .fetch_add(1, Ordering::Relaxed);
-                return auth_error(
-                    StatusCode::FORBIDDEN,
-                    "device_secret_invalid",
-                    "device secret header must be valid UTF-8",
-                );
-            }
-        },
-        None => None,
-    };
-
     if !store.device_owns(query.device_id, presented_secret) {
         state
             .metrics
@@ -1990,6 +1991,10 @@ fn resolve_pull_limit(
 }
 
 fn validate_register_device_request(request: &RegisterDeviceRequest) -> Result<(), ErrorResponse> {
+    if let Some(device_secret) = request.device_secret.as_deref() {
+        validate_device_secret(device_secret)?;
+    }
+
     validate_sync_string(
         request.app_version.as_str(),
         MAX_SYNC_APP_VERSION_CHARS,
@@ -2015,9 +2020,27 @@ fn validate_push_changes_request(request: &PushChangesRequest) -> Result<(), Err
         });
     }
 
+    if let Some(device_secret) = request.device_secret.as_deref() {
+        validate_device_secret(device_secret)?;
+    }
+
     for change in &request.changes {
         validate_sync_entity_token(change.entity_type.as_str())?;
         validate_sync_entity_token(change.entity_id.as_str())?;
+    }
+
+    Ok(())
+}
+
+fn validate_device_secret(value: &str) -> Result<(), ErrorResponse> {
+    if value.is_empty()
+        || value.len() > MAX_DEVICE_SECRET_BYTES
+        || value.chars().any(is_control_or_format_character)
+    {
+        return Err(ErrorResponse {
+            code: "invalid_sync_request",
+            message: "device secrets must be non-empty, at most 256 bytes, and free of control characters",
+        });
     }
 
     Ok(())
@@ -3110,6 +3133,16 @@ mod tests {
         assert!(!constant_time_eq("test-token", "wrong-token"));
     }
 
+    #[test]
+    fn device_secret_validation_bounds_hash_input() {
+        assert!(validate_device_secret("a").is_ok());
+        assert!(validate_device_secret(&"a".repeat(MAX_DEVICE_SECRET_BYTES)).is_ok());
+        assert!(validate_device_secret("").is_err());
+        assert!(validate_device_secret(&"a".repeat(MAX_DEVICE_SECRET_BYTES + 1)).is_err());
+        assert!(validate_device_secret("secret\nvalue").is_err());
+        assert!(validate_device_secret("secret\u{200b}value").is_err());
+    }
+
     #[tokio::test]
     async fn empty_push_is_rejected() {
         let app = app();
@@ -3125,6 +3158,28 @@ mod tests {
         .await;
 
         assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    }
+
+    #[tokio::test]
+    async fn push_rejects_oversized_device_secret_before_hashing() {
+        let app = app();
+        let device_id = register_test_device(&app, "Desktop Workstation").await;
+        let response = post_push(
+            &app,
+            json!({
+                "device_id": device_id,
+                "device_secret": "a".repeat(MAX_DEVICE_SECRET_BYTES + 1),
+                "base_cursor": "0",
+                "changes": []
+            }),
+        )
+        .await;
+
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        assert_eq!(
+            to_json(response.into_body()).await["code"],
+            "invalid_sync_request"
+        );
     }
 
     #[tokio::test]

@@ -5,7 +5,7 @@ import { fileURLToPath } from "node:url";
 import { spawnSync } from "node:child_process";
 import test from "node:test";
 import assert from "node:assert/strict";
-import { parseAuditResult } from "./check-dependency-risk-register.mjs";
+import { npmCommand, parseAuditResult } from "./check-dependency-risk-register.mjs";
 
 const checkerPath = fileURLToPath(
   new URL("./check-dependency-risk-register.mjs", import.meta.url),
@@ -430,6 +430,17 @@ test("rejects a real child exit 1 paired with a clean audit report", () => {
     () => parseAuditResult(audit, "full workspace", "high"),
     /exit status does not match/,
   );
+});
+
+test("runs npm without a shell on every platform", () => {
+  const [command, args] = npmCommand(["--version"]);
+  assert.equal(command, process.platform === "win32" ? process.execPath : "npm");
+  assert.equal(args.at(-1), "--version");
+  if (process.platform === "win32") {
+    assert.match(args[0], /node_modules[\\/]npm[\\/]bin[\\/]npm-cli\.js$/);
+  } else {
+    assert.deepEqual(args, ["--version"]);
+  }
 });
 
 test("rejects a registered moderate finding with a dangling advisory dependency", (t) => {
