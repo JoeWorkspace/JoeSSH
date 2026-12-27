@@ -156,26 +156,27 @@ advisories published against `<=1.4.2` (and one against `<=1.4.3`) make the
 "a fresh audit of the original identity must contain zero findings" contract
 unsatisfiable at that version. The contract is unchanged; the pin moved.
 
-| Advisory | Severity | Affected range |
-| --- | --- | --- |
-| GHSA-6889-vf6x-f3g5 | low | `<=1.4.2` |
-| GHSA-w4xr-hqv8-ch44 | moderate | `<=1.4.2` |
-| GHSA-j8rw-jp99-435v | moderate | `<=1.4.2` |
+| Advisory            | Severity | Affected range    |
+| ------------------- | -------- | ----------------- |
+| GHSA-6889-vf6x-f3g5 | low      | `<=1.4.2`         |
+| GHSA-w4xr-hqv8-ch44 | moderate | `<=1.4.2`         |
+| GHSA-j8rw-jp99-435v | moderate | `<=1.4.2`         |
 | GHSA-6cv4-p8m7-4r25 | moderate | `>=0.1.2 <=1.4.2` |
-| GHSA-w73w-hhm4-q25p | low | `<=1.4.3` |
+| GHSA-w73w-hhm4-q25p | low      | `<=1.4.3`         |
 
 A fresh `npm audit` of the official 1.4.4 registry identity returns
 `vulnerabilities: {}` and all-zero metadata counters. No advisory recognition,
 severity exception, or finding exemption was added; the gate still blocks on
 any finding, including low.
 
-### October 28: node-forge upstream update
+### Historical October 28 note: node-forge upstream update
 
-The installed Expo toolchain now uses the verified, Node-only distribution of
+On October 28, the Expo toolchain used the verified, Node-only distribution of
 upstream `node-forge 1.4.2`. The previous 1.4.0 RSA backport and its special
-advisory recognition have been retired. A fresh audit of the official 1.4.2
-registry identity must report no findings, and any additional or changed
-finding blocks release. Full and production audit JSON remain unmodified.
+advisory recognition were retired at that point. This entry is retained for
+audit chronology. The current installed version is `node-forge 1.4.4`, and its
+active audit contract is documented in the 1.4.4 section above. Full and
+production audit JSON remain unmodified.
 
 The current npm report also contains the independently source-verified Zod v3
 backport and its Expo parents, with low-severity paths to
