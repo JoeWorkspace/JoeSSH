@@ -174,7 +174,7 @@
     "qa:sync:release-backup-restore-smoke": "node scripts/smoke-sync-backup-restore.mjs --packaged-release && node scripts/verify-sync-release-evidence.mjs",
     "qa:sync:release-smoke": "node scripts/smoke-self-hosted-sync.mjs --packaged-release",
     "qa:sync:self-hosted-smoke": "node scripts/smoke-self-hosted-sync.mjs",
-    "qa:tauri": "npm run release:desktop:legal-resource && cd apps/desktop/src-tauri && cargo build --release",
+    "qa:tauri": "npm run release:desktop:legal-resource && cd apps/desktop/src-tauri && cargo build --release --locked",
     "release:desktop:build": "node scripts/build-desktop-release.mjs",
     "release:desktop:legal-resource": "npm run release:sbom && npm run release:sbom:verify && npm run release:third-party-licenses && npm run release:third-party-licenses:verify",
     "release:desktop:build:windows-invite": "node scripts/build-windows-invite-beta.mjs",
