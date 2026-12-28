@@ -62,6 +62,11 @@ function createReleaseFixture(t) {
         "": { name: "atlasterm", version: "0.1.0-beta.1" },
         "node_modules/@tauri-apps/api": { version: "2.5.0" },
         "node_modules/@tauri-apps/cli": { version: "2.11.3" },
+        "apps/desktop": {
+          name: "@atlasterm/desktop",
+          version: "1.0.0",
+        },
+        "apps/web": { name: "@atlasterm/web", version: "1.0.0" },
         "node_modules/desktop-dependency":
           canonicalNpmPackageLockEntryFixture("desktop-dependency"),
         "node_modules/web-dependency":
@@ -499,6 +504,18 @@ if (kind === "npm") {
     JSON.stringify({
       bomFormat: "CycloneDX",
       components: [
+        {
+          "bom-ref": "@atlasterm/" + target + "@1.0.0",
+          name: target,
+          properties: [
+            { name: "cdx:npm:package:path", value: "apps/" + target },
+            { name: "cdx:npm:package:private", value: "true" },
+          ],
+          purl: "pkg:npm/%40atlasterm/" + target + "@1.0.0",
+          scope: "required",
+          type: "library",
+          version: "1.0.0",
+        },
         {
           "bom-ref": dependencyName + "@" + dependency.version,
           externalReferences: [

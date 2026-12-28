@@ -21,6 +21,7 @@ import {
   buildCargoCycloneDx,
   canonicalizeNpmCycloneDx,
   inspectCanonicalCargoCycloneDx,
+  inspectCanonicalNpmCycloneDx,
 } from "./release-sbom-contract.mjs";
 import { verifyVendoredRustPackage } from "./vendored-rust-contract.mjs";
 
@@ -142,6 +143,11 @@ function writeSourceInputs(root) {
         name: "atlasterm",
         packages: {
           "": { name: "atlasterm", version: VERSION },
+          "apps/desktop": {
+            name: "@atlasterm/desktop",
+            version: VERSION,
+          },
+          "apps/web": { name: "@atlasterm/web", version: VERSION },
           "node_modules/desktop-dependency": { version: "1.0.0" },
           "node_modules/web-dependency": { version: "1.0.0" },
         },
@@ -215,13 +221,36 @@ if (kind === "npm") {
     readFileSync(resolve(root, "package-lock.json"), "utf8"),
   );
   const dependency = packageLock.packages["node_modules/" + dependencyName];
+  const workspaceName = "@atlasterm/" + target;
+  const workspaceVersion = packageLock.packages["apps/" + target].version;
   if (!dependency || typeof dependency.version !== "string") {
     throw new Error("Fixture package-lock is missing " + dependencyName);
   }
   process.stdout.write(
     JSON.stringify({
       bomFormat: "CycloneDX",
-      components: [{ name: dependencyName, version: dependency.version }],
+      components: [
+        {
+          "bom-ref": workspaceName + "@" + workspaceVersion,
+          name: target,
+          properties: [
+            { name: "cdx:npm:package:private", value: "true" },
+          ],
+          purl: "pkg:npm/%40atlasterm/" + target + "@" + workspaceVersion,
+          scope: "required",
+          type: "library",
+          version: workspaceVersion,
+        },
+        {
+          "bom-ref": dependencyName + "@" + dependency.version,
+          name: dependencyName,
+          properties: [],
+          purl: "pkg:npm/" + dependencyName + "@" + dependency.version,
+          scope: "required",
+          type: "library",
+          version: dependency.version,
+        },
+      ],
       metadata: { component: { name: packageLock.name } },
       specVersion: "1.5",
     }),
@@ -273,7 +302,34 @@ function cyclonedxFixture(name) {
     bomFormat: "CycloneDX",
     specVersion: "1.5",
     metadata: { component: { name: "atlasterm" } },
-    components: [{ name: `${name}-dependency`, version: "1.0.0" }],
+    components: [
+      {
+        "bom-ref": `@atlasterm/${name}@${VERSION}`,
+        name,
+        properties: [
+          { name: "cdx:npm:package:private", value: "true" },
+          { name: "cdx:npm:package:path", value: `apps/${name}` },
+        ],
+        purl: `pkg:npm/%40atlasterm/${name}@${VERSION}`,
+        scope: "required",
+        type: "library",
+        version: VERSION,
+      },
+      {
+        "bom-ref": `${name}-dependency@1.0.0`,
+        name: `${name}-dependency`,
+        properties: [
+          {
+            name: "cdx:npm:package:path",
+            value: `node_modules/${name}-dependency`,
+          },
+        ],
+        purl: `pkg:npm/${name}-dependency@1.0.0`,
+        scope: "required",
+        type: "library",
+        version: "1.0.0",
+      },
+    ],
   });
 }
 
@@ -561,6 +617,119 @@ test("canonical npm SBOM accepts a product name matching the hosted checkout", (
   assert.equal(
     JSON.parse(canonical).metadata.component.description,
     description,
+  );
+});
+
+test("canonical npm SBOM derives package paths from the lockfile when npm omits them", (t) => {
+  const root = mkdtempSync(join(tmpdir(), "release-sbom-npm-paths-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  writeFile(
+    root,
+    "package-lock.json",
+    JSON.stringify(
+      {
+        lockfileVersion: 3,
+        packages: {
+          "apps/desktop": {
+            name: "@atlasterm/desktop",
+            version: "1.2.3",
+          },
+          "node_modules/example": {
+            version: "1.0.0",
+          },
+        },
+      },
+      null,
+      2,
+    ),
+  );
+  const rawSbom = JSON.stringify({
+    bomFormat: "CycloneDX",
+    components: [
+      {
+        "bom-ref": "@atlasterm/desktop@1.2.3",
+        name: "desktop",
+        properties: [{ name: "cdx:npm:package:private", value: "true" }],
+        purl: "pkg:npm/%40atlasterm/desktop@1.2.3",
+        scope: "required",
+        type: "library",
+        version: "1.2.3",
+      },
+      {
+        "bom-ref": "example@1.0.0",
+        name: "example",
+        properties: [],
+        purl: "pkg:npm/example@1.0.0",
+        scope: "required",
+        type: "library",
+        version: "1.0.0",
+      },
+    ],
+    metadata: { component: { name: "checkout", version: "1.2.3" } },
+    specVersion: "1.6",
+  });
+
+  const options = {
+    packageName: "atlasterm",
+    rootPath: root,
+    workspaceName: "@atlasterm/desktop",
+    workspacePath: "apps/desktop",
+  };
+  const canonical = canonicalizeNpmCycloneDx(rawSbom, options);
+  const components = JSON.parse(canonical).components;
+  assert.deepEqual(
+    components.map((component) =>
+      component.properties.find(
+        ({ name }) => name === "cdx:npm:package:path",
+      )?.value,
+    ),
+    ["apps/desktop", "node_modules/example"],
+  );
+  assert.deepEqual(inspectCanonicalNpmCycloneDx(canonical, options), []);
+});
+
+test("canonical npm SBOM rejects a package path that is not lock-bound", (t) => {
+  const root = mkdtempSync(join(tmpdir(), "release-sbom-npm-path-mismatch-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  writeFile(
+    root,
+    "package-lock.json",
+    JSON.stringify({
+      lockfileVersion: 3,
+      packages: {
+        "apps/desktop": {
+          name: "@atlasterm/desktop",
+          version: "1.2.3",
+        },
+      },
+    }),
+  );
+  const rawSbom = JSON.stringify({
+    bomFormat: "CycloneDX",
+    components: [
+      {
+        "bom-ref": "@atlasterm/desktop@1.2.3",
+        name: "desktop",
+        properties: [
+          { name: "cdx:npm:package:private", value: "true" },
+          { name: "cdx:npm:package:path", value: "apps/web" },
+        ],
+        version: "1.2.3",
+      },
+    ],
+    metadata: { component: { name: "checkout" } },
+    specVersion: "1.6",
+  });
+
+  assert.throws(
+    () =>
+      canonicalizeNpmCycloneDx(rawSbom, {
+        packageName: "atlasterm",
+        rootPath: root,
+        workspaceName: "@atlasterm/desktop",
+        workspacePath: "apps/desktop",
+      }),
+    /must match package-lock\.json path apps\/desktop/,
   );
 });
 
