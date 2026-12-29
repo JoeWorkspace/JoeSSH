@@ -729,7 +729,7 @@ async function postRegistration(
         ...(isUuidLike(deviceId) ? { device_id: deviceId } : {}),
         ...(deviceSecret ? { device_secret: deviceSecret } : {}),
         platform: request.platform,
-        app_version: Constants.expoConfig?.version ?? "0.1.0-beta.30",
+        app_version: Constants.expoConfig?.version ?? "0.1.0-beta.31",
         display_name: request.displayName,
       }),
       method: "POST",
