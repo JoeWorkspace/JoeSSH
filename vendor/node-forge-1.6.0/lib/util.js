@@ -1633,6 +1633,12 @@ util.decode64 = function(input) {
     enc3 = _base64Idx[input.charCodeAt(i++) - 43];
     enc4 = _base64Idx[input.charCodeAt(i++) - 43];
 
+    // '=' has index 64, and can only be the last one or two of 4 characters
+    if(enc1 === 64 || enc2 === 64 ||
+      (enc3 === 64 && enc4 !== 64 && enc4 !== undefined)) {
+      throw new Error('Invalid base64 data; misplaced "=".');
+    }
+
     output += String.fromCharCode((enc1 << 2) | (enc2 >> 4));
     if(enc3 !== 64) {
       // decoded at least 2 bytes
@@ -2411,11 +2417,11 @@ util.bytesFromIPv4 = function(ip) {
   }
   var b = util.createBuffer();
   for(var i = 0; i < ip.length; ++i) {
-    var num = parseInt(ip[i], 10);
-    if(isNaN(num)) {
+    // decimal without leading zeros, which others read as octal
+    if(!/^(0|[1-9][0-9]{0,2})$/.test(ip[i]) || ip[i] > 255) {
       return null;
     }
-    b.putByte(num);
+    b.putByte(parseInt(ip[i], 10));
   }
   return b.getBytes();
 };
@@ -2428,6 +2434,17 @@ util.bytesFromIPv4 = function(ip) {
  * @return the 16-byte address or null if the address can't be parsed.
  */
 util.bytesFromIPv6 = function(ip) {
+  // 8 groups, or up to 7 and one '::'
+  var groups = '[0-9a-fA-F]{1,4}(:[0-9a-fA-F]{1,4})*';
+  if(!new RegExp('^(' + groups + ')?(::(' + groups + ')?)?$').test(ip)) {
+    return null;
+  }
+  var count = ip.split(':').filter(function(e) {
+    return e.length > 0;
+  }).length;
+  if(ip.indexOf('::') === -1 ? count !== 8 : count > 7) {
+    return null;
+  }
   var blanks = 0;
   ip = ip.split(':').filter(function(e) {
     if(e.length === 0) ++blanks;
@@ -2435,8 +2452,8 @@ util.bytesFromIPv6 = function(ip) {
   });
   var zeros = (8 - ip.length + blanks) * 2;
   var b = util.createBuffer();
-  for(var i = 0; i < 8; ++i) {
-    if(!ip[i] || ip[i].length === 0) {
+  for(var i = 0; i < ip.length; ++i) {
+    if(ip[i].length === 0) {
       b.fillWithByte(0, zeros);
       zeros = 0;
       continue;

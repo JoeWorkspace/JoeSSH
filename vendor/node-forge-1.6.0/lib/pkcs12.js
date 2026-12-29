@@ -262,7 +262,7 @@ var certBagValidator = {
     value: [{
       name: 'CertBag.certValue[0]',
       tagClass: asn1.Class.UNIVERSAL,
-      type: asn1.Class.OCTETSTRING,
+      type: asn1.Type.OCTETSTRING,
       constructed: false,
       capture: 'cert'
     }]
@@ -431,6 +431,9 @@ p12.pkcs12FromAsn1 = function(obj, strict, password) {
   }
   data = _decodePkcs7Data(data);
 
+  // the iterations done for all parts of the file, to limit them
+  var total = {iterations: 0};
+
   // check for MAC
   if(capture.mac) {
     var md = null;
@@ -469,6 +472,15 @@ p12.pkcs12FromAsn1 = function(obj, strict, password) {
     if(!(macIterations >= 1)) {
       throw new Error('PKCS#12 MAC iteration count must be >= 1.');
     }
+    // a long INTEGER parses as Infinity or an inexact number
+    if(macIterations > 0x1fffffffffffff) {
+      throw new Error('PKCS#12 MAC iteration count is too large.');
+    }
+    if(macIterations > pki.pbe.maxIterations) {
+      throw new Error('PKCS#12 MAC iteration count is greater than the ' +
+        'maximum of ' + pki.pbe.maxIterations + ' (pbe.maxIterations).');
+    }
+    total.iterations += macIterations;
     var macKey = p12.generateKey(
       password, macSalt, 3, macIterations, macKeyBytes, md);
     var mac = forge.hmac.create();
@@ -483,7 +495,7 @@ p12.pkcs12FromAsn1 = function(obj, strict, password) {
     throw new Error('Invalid PKCS#12. macData field present but MAC was not validated.');
   }
 
-  _decodeAuthenticatedSafe(pfx, data.value, strict, password);
+  _decodeAuthenticatedSafe(pfx, data.value, strict, password, total);
   return pfx;
 };
 
@@ -505,7 +517,13 @@ function _decodePkcs7Data(data) {
   if(data.composed || data.constructed) {
     var value = forge.util.createBuffer();
     for(var i = 0; i < data.value.length; ++i) {
-      value.putBytes(data.value[i].value);
+      // X.690 8.7.3.2: each chunk is itself an OCTET STRING
+      var chunk = data.value[i];
+      if(chunk.tagClass !== asn1.Class.UNIVERSAL ||
+        chunk.type !== asn1.Type.OCTETSTRING || chunk.constructed) {
+        throw new Error('PKCS#7 Data chunk is not an OCTET STRING.');
+      }
+      value.putBytes(chunk.value);
     }
     data.composed = data.constructed = false;
     data.value = value.getBytes();
@@ -522,8 +540,9 @@ function _decodePkcs7Data(data) {
  * @param {String} authSafe BER-encoded AuthenticatedSafe.
  * @param strict true to use strict DER decoding, false not to.
  * @param {String} password Password to decrypt with (optional).
+ * @param total the iterations done for the file, see pbe.js.
  */
-function _decodeAuthenticatedSafe(pfx, authSafe, strict, password) {
+function _decodeAuthenticatedSafe(pfx, authSafe, strict, password, total) {
   authSafe = asn1.fromDer(authSafe, strict);  /* actually it's BER encoded */
 
   if(authSafe.tagClass !== asn1.Class.UNIVERSAL ||
@@ -559,7 +578,7 @@ function _decodeAuthenticatedSafe(pfx, authSafe, strict, password) {
       safeContents = _decodePkcs7Data(data).value;
       break;
     case pki.oids.encryptedData:
-      safeContents = _decryptSafeContents(data, password);
+      safeContents = _decryptSafeContents(data, password, total);
       obj.encrypted = true;
       break;
     default:
@@ -568,7 +587,8 @@ function _decodeAuthenticatedSafe(pfx, authSafe, strict, password) {
       throw error;
     }
 
-    obj.safeBags = _decodeSafeContents(safeContents, strict, password);
+    obj.safeBags = _decodeSafeContents(
+      safeContents, strict, password, total);
     pfx.safeContents.push(obj);
   }
 }
@@ -578,10 +598,11 @@ function _decodeAuthenticatedSafe(pfx, authSafe, strict, password) {
  *
  * @param data ASN.1 encoded EncryptedContentInfo object.
  * @param password The user-provided password.
+ * @param total the iterations done for the file, see pbe.js.
  *
  * @return The decrypted SafeContents (ASN.1 object).
  */
-function _decryptSafeContents(data, password) {
+function _decryptSafeContents(data, password, total) {
   var capture = {};
   var errors = [];
   if(!asn1.validate(
@@ -601,7 +622,8 @@ function _decryptSafeContents(data, password) {
 
   // get cipher
   oid = asn1.derToOid(capture.encAlgorithm);
-  var cipher = pki.pbe.getCipher(oid, capture.encParameter, password);
+  var cipher = pki.pbe.getCipher(
+    oid, capture.encParameter, password, total);
 
   // get encrypted data
   var encryptedContentAsn1 = _decodePkcs7Data(capture.encryptedContentAsn1);
@@ -623,10 +645,11 @@ function _decryptSafeContents(data, password) {
  * @param {String} safeContents BER-encoded safeContents.
  * @param strict true to use strict DER decoding, false not to.
  * @param {String} password Password to decrypt with (optional).
+ * @param total the iterations done for the file, see pbe.js.
  *
  * @return {Array} Array of Bag objects.
  */
-function _decodeSafeContents(safeContents, strict, password) {
+function _decodeSafeContents(safeContents, strict, password, total) {
   // if strict and no safe contents, return empty safes
   if(!strict && safeContents.length === 0) {
     return [];
@@ -669,7 +692,7 @@ function _decodeSafeContents(safeContents, strict, password) {
         /* bagAsn1 has a EncryptedPrivateKeyInfo, which we need to decrypt.
            Afterwards we can handle it like a keyBag,
            which is a PrivateKeyInfo. */
-        bagAsn1 = pki.decryptPrivateKeyInfo(bagAsn1, password);
+        bagAsn1 = pki.decryptPrivateKeyInfo(bagAsn1, password, total);
         if(bagAsn1 === null) {
           throw new Error(
             'Unable to decrypt PKCS#8 ShroudedKeyBag, wrong password?');

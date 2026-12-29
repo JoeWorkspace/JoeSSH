@@ -464,6 +464,7 @@ asn1.fromDer = function(bytes, options) {
     bytes = forge.util.createBuffer(bytes);
   }
 
+  var input = bytes.bytes();
   var byteCount = bytes.length();
   var value = _fromDer(bytes, bytes.length(), 0, options);
   if(options.parseAllBytes && bytes.length() !== 0) {
@@ -472,8 +473,23 @@ asn1.fromDer = function(bytes, options) {
     error.remaining = bytes.length();
     throw error;
   }
+  // only check what was parsed
+  _checkBinaryString(input.slice(0, byteCount - bytes.length()));
   return value;
 };
+
+/**
+ * Throws an error if a string has a character that is not a byte. Hashes and
+ * binary output drop or misplace the high bits of such a character, so they
+ * would not match the string.
+ *
+ * @param str the string to check.
+ */
+function _checkBinaryString(str) {
+  if(/[\u0100-\uffff]/.test(str)) {
+    throw new Error('ASN.1 data contains a character above 0xFF.');
+  }
+}
 
 /**
  * Internal function to parse an asn1 object from a byte buffer in DER format.
@@ -494,6 +510,9 @@ function _fromDer(bytes, remaining, depth, options) {
 
   // temporary storage for consumption calculations
   var start;
+
+  // where this object starts
+  var objectStart = bytes.read;
 
   // minimum length for ASN.1 DER structure is 2
   _checkBufferLength(bytes, remaining, 2);
@@ -605,7 +624,10 @@ function _fromDer(bytes, remaining, depth, options) {
           decodeBitStrings: false,
           maxDepth: options.maxDepth
         };
-        var composed = _fromDer(bytes, remaining, depth + 1, subOptions);
+        // bound the child by the BIT STRING's contents (after the unused
+        // bits octet); bounding it by the parent's remaining bytes let every
+        // BIT STRING scan all of its siblings, at quadratic cost
+        var composed = _fromDer(bytes, length - 1, depth + 1, subOptions);
         var used = start - bytes.length();
         remaining -= used;
         if(type == asn1.Type.BITSTRING) {
@@ -642,6 +664,11 @@ function _fromDer(bytes, remaining, depth, options) {
     }
 
     if(type === asn1.Type.BMPSTRING) {
+      // characters have two bytes, reading half of one would read the first
+      // byte of the next object
+      if(length % 2 !== 0) {
+        throw new Error('Invalid BMPString; the length must be even.');
+      }
       value = '';
       for(; length > 0; length -= 2) {
         _checkBufferLength(bytes, remaining, 2);
@@ -659,8 +686,23 @@ function _fromDer(bytes, remaining, depth, options) {
     bitStringContents: bitStringContents
   };
 
-  // create and return asn1 object
-  return asn1.create(tagClass, type, constructed, value, asn1Options);
+  // create asn1 object
+  var obj = asn1.create(tagClass, type, constructed, value, asn1Options);
+
+  // keep the received bytes of a SEQUENCE, since a signature covers them and
+  // toDer may encode the object in another way (not enumerable, so objects
+  // look and compare the same)
+  if(constructed && tagClass === asn1.Class.UNIVERSAL &&
+    type === asn1.Type.SEQUENCE) {
+    var objectEnd = bytes.read;
+    bytes.read = objectStart;
+    Object.defineProperty(obj, 'receivedBytes', {
+      value: bytes.bytes(objectEnd - objectStart)
+    });
+    bytes.read = objectEnd;
+  }
+
+  return obj;
 }
 
 /**
@@ -714,6 +756,7 @@ asn1.toDer = function(obj) {
         value.putInt16(obj.value.charCodeAt(i));
       }
     } else {
+      _checkBinaryString(obj.value);
       // ensure integer is minimally-encoded
       // TODO: should all leading bytes be stripped vs just one?
       // .. ex '00 00 01' => '01'?
@@ -777,6 +820,13 @@ asn1.toDer = function(obj) {
  * @return the byte buffer.
  */
 asn1.oidToDer = function(oid) {
+  // every arc must be a decimal number with no sign, other characters or
+  // leading zeros; parseInt() would read other strings as a different OID
+  if(!/^(0|[1-9][0-9]*)(\.(0|[1-9][0-9]*))+$/.test(oid)) {
+    throw new Error(
+      'Invalid OID; expected two or more decimal arcs separated by dots.');
+  }
+
   // split OID into individual values
   var values = oid.split('.');
   var bytes = forge.util.createBuffer();
@@ -878,6 +928,53 @@ asn1.derToOid = function(bytes) {
 };
 
 /**
+ * Checks that the fields of a time are in range, since Date accepts others and
+ * adjusts the date, for example to January of the next year for month 13.
+ *
+ * @param year the year.
+ * @param month the month (0 to 11).
+ * @param day the day (1 to 31).
+ * @param hours the hours (0 to 23).
+ * @param minutes the minutes (0 to 59).
+ * @param seconds the seconds (0 to 60, for leap seconds).
+ *
+ * @return true if all fields are in range, false if not or if one is NaN.
+ */
+function _isTimeInRange(year, month, day, hours, minutes, seconds) {
+  if(!(year >= 0 && month >= 0 && month <= 11 && day >= 1 &&
+    hours >= 0 && hours <= 23 && minutes >= 0 && minutes <= 59 &&
+    seconds >= 0 && seconds <= 60)) {
+    return false;
+  }
+  // day 0 of the next month is the last day of the month
+  var last = new Date(0);
+  last.setUTCFullYear(year, month + 1, 0);
+  return day <= last.getUTCDate();
+}
+
+/**
+ * Gets the offset from GMT at the end of a time.
+ *
+ * @param str the offset, or a time that ends with it, as +hhmm (X.680) or
+ *          +hh'mm', or with '-'.
+ *
+ * @return the offset in milliseconds, NaN if it is out of range, or null if
+ *           there is none.
+ */
+function _getTimeOffset(str) {
+  var m = /([+-])(\d\d)'?(\d\d)'?$/.exec(str);
+  if(!m) {
+    return null;
+  }
+  var hours = parseInt(m[2], 10);
+  var minutes = parseInt(m[3], 10);
+  if(hours > 23 || minutes > 59) {
+    return NaN;
+  }
+  return (hours * 60 + minutes) * (m[1] === '+' ? 60000 : -60000);
+}
+
+/**
  * Converts a UTCTime value to a date.
  *
  * Note: GeneralizedTime has 4 digits for the year and is used for X.509
@@ -891,11 +988,13 @@ asn1.utcTimeToDate = function(utc) {
   /* The following formats can be used:
 
     YYMMDDhhmmZ
-    YYMMDDhhmm+hh'mm'
-    YYMMDDhhmm-hh'mm'
+    YYMMDDhhmm+hhmm
+    YYMMDDhhmm-hhmm
     YYMMDDhhmmssZ
-    YYMMDDhhmmss+hh'mm'
-    YYMMDDhhmmss-hh'mm'
+    YYMMDDhhmmss+hhmm
+    YYMMDDhhmmss-hhmm
+
+    The offset can also be written as hh'mm'.
 
     Where:
 
@@ -907,8 +1006,7 @@ asn1.utcTimeToDate = function(utc) {
     ss are the seconds (00 to 59)
     Z indicates that local time is GMT, + indicates that local time is
     later than GMT, and - indicates that local time is earlier than GMT
-    hh' is the absolute value of the offset from GMT in hours
-    mm' is the absolute value of the offset from GMT in minutes */
+    the offset is the difference from GMT in hours and minutes */
   var date = new Date();
 
   // if YY >= 50 use 19xx, if YY < 50 use 20xx
@@ -934,6 +1032,10 @@ asn1.utcTimeToDate = function(utc) {
     }
   }
 
+  if(!_isTimeInRange(year, MM, DD, hh, mm, ss)) {
+    return new Date(NaN);
+  }
+
   // update date
   date.setUTCFullYear(year, MM, DD);
   date.setUTCHours(hh, mm, ss, 0);
@@ -942,20 +1044,9 @@ asn1.utcTimeToDate = function(utc) {
     // get +/- after end of time
     c = utc.charAt(end);
     if(c === '+' || c === '-') {
-      // get hours+minutes offset
-      var hhoffset = parseInt(utc.substr(end + 1, 2), 10);
-      var mmoffset = parseInt(utc.substr(end + 4, 2), 10);
-
-      // calculate offset in milliseconds
-      var offset = hhoffset * 60 + mmoffset;
-      offset *= 60000;
-
       // apply offset
-      if(c === '+') {
-        date.setTime(+date - offset);
-      } else {
-        date.setTime(+date + offset);
-      }
+      var offset = _getTimeOffset(utc.substr(end));
+      date.setTime(offset === null ? NaN : +date - offset);
     }
   }
 
@@ -976,10 +1067,12 @@ asn1.generalizedTimeToDate = function(gentime) {
     YYYYMMDDHHMMSS.fff
     YYYYMMDDHHMMSSZ
     YYYYMMDDHHMMSS.fffZ
-    YYYYMMDDHHMMSS+hh'mm'
-    YYYYMMDDHHMMSS.fff+hh'mm'
-    YYYYMMDDHHMMSS-hh'mm'
-    YYYYMMDDHHMMSS.fff-hh'mm'
+    YYYYMMDDHHMMSS+hhmm
+    YYYYMMDDHHMMSS.fff+hhmm
+    YYYYMMDDHHMMSS-hhmm
+    YYYYMMDDHHMMSS.fff-hhmm
+
+    The offset can also be written as hh'mm'.
 
     Where:
 
@@ -992,8 +1085,7 @@ asn1.generalizedTimeToDate = function(gentime) {
     .fff is the second fraction, accurate to three decimal places
     Z indicates that local time is GMT, + indicates that local time is
     later than GMT, and - indicates that local time is earlier than GMT
-    hh' is the absolute value of the offset from GMT in hours
-    mm' is the absolute value of the offset from GMT in minutes */
+    the offset is the difference from GMT in hours and minutes */
   var date = new Date();
 
   var YYYY = parseInt(gentime.substr(0, 4), 10);
@@ -1010,27 +1102,21 @@ asn1.generalizedTimeToDate = function(gentime) {
     isUTC = true;
   }
 
-  var end = gentime.length - 5, c = gentime.charAt(end);
-  if(c === '+' || c === '-') {
-    // get hours+minutes offset
-    var hhoffset = parseInt(gentime.substr(end + 1, 2), 10);
-    var mmoffset = parseInt(gentime.substr(end + 4, 2), 10);
-
-    // calculate offset in milliseconds
-    offset = hhoffset * 60 + mmoffset;
-    offset *= 60000;
-
-    // apply offset
-    if(c === '+') {
-      offset *= -1;
-    }
-
+  var gmtOffset = _getTimeOffset(gentime);
+  if(gmtOffset !== null) {
+    offset = -gmtOffset;
     isUTC = true;
+  }
+
+  if(!_isTimeInRange(YYYY, MM, DD, hh, mm, ss)) {
+    return new Date(NaN);
   }
 
   // check for second fraction
   if(gentime.charAt(14) === '.') {
-    fff = parseFloat(gentime.substr(14), 10) * 1000;
+    // digits only, since parseFloat also reads exponents
+    var fraction = /^\.\d+/.exec(gentime.substr(14));
+    fff = fraction ? parseFloat(fraction[0]) * 1000 : NaN;
   }
 
   if(isUTC) {

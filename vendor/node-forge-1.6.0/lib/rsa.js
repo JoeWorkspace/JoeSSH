@@ -389,12 +389,40 @@ var emsaPkcs1v15encode = function(md) {
  */
 var _modPow = function(x, key, pub) {
   if(pub) {
+    // RFC 8017 3.1: e is odd and at least 3 (with e = 1, the "encrypted"
+    // message is the message itself and anyone can make signatures)
+    if(key.e.compareTo(BigInteger.ONE) <= 0 || !key.e.testBit(0)) {
+      throw new Error('Invalid RSA public key; the public exponent must be ' +
+        'an odd number of at least 3.');
+    }
+    // the cost grows with the sizes of n and e, which often come from an
+    // untrusted certificate or key; use OpenSSL's limits for public-key
+    // operations: n at most 16384 bits, e less than n, and e at most 64
+    // bits when n is larger than 3072 bits
+    var nBits = key.n.bitLength();
+    if(nBits > 16384) {
+      throw new Error(
+        'Invalid RSA public key; the modulus is larger than 16384 bits.');
+    }
+    if(key.e.compareTo(key.n) >= 0 ||
+      (nBits > 3072 && key.e.bitLength() > 64)) {
+      throw new Error('Invalid RSA public key; the public exponent is ' +
+        'too large for the modulus.');
+    }
     return x.modPow(key.e, key.n);
   }
 
   if(!key.p || !key.q) {
     // allow calculation without CRT params (slow)
     return x.modPow(key.d, key.n);
+  }
+
+  // the loops below may never end for other values, e.g. for a prime of 0
+  if(key.p.compareTo(BigInteger.ONE) <= 0 ||
+    key.q.compareTo(BigInteger.ONE) <= 0 ||
+    !key.p.multiply(key.q).equals(key.n)) {
+    throw new Error('Invalid RSA private key; the modulus must be the ' +
+      'product of the two primes.');
   }
 
   // pre-compute dP, dQ, and qInv if necessary
@@ -490,12 +518,12 @@ var _modPow = function(x, key, pub) {
     inverse.
   */
 
-  // cryptographic blinding
+  // cryptographic blinding (with at least one byte, as r is never 0)
+  var rLength = Math.max(key.n.bitLength() / 8, 1);
   var r;
   do {
     r = new BigInteger(
-      forge.util.bytesToHex(forge.random.getBytes(key.n.bitLength() / 8)),
-      16);
+      forge.util.bytesToHex(forge.random.getBytes(rLength)), 16);
   } while(r.compareTo(key.n) >= 0 || !r.gcd(key.n).equals(BigInteger.ONE));
   x = x.multiply(r.modPow(key.e, key.n)).mod(key.n);
 
@@ -503,12 +531,7 @@ var _modPow = function(x, key, pub) {
   var xp = x.mod(key.p).modPow(key.dP, key.p);
   var xq = x.mod(key.q).modPow(key.dQ, key.q);
 
-  // xp must be larger than xq to avoid signed bit usage
-  while(xp.compareTo(xq) < 0) {
-    xp = xp.add(key.p);
-  }
-
-  // do last step
+  // do last step (xp - xq may be negative, but the result of mod is not)
   var y = xp.subtract(xq)
     .multiply(key.qInv).mod(key.p)
     .multiply(key.q).add(xq);
@@ -666,6 +689,20 @@ pki.rsa.createKeyPairGenerationState = function(bits, e, options) {
     bits = parseInt(bits, 10);
   }
   bits = bits || 2048;
+  // small or non-integer sizes can loop forever looking for primes
+  if(typeof bits !== 'number' || !isFinite(bits) || bits < 256 ||
+    Math.floor(bits) !== bits) {
+    throw new Error('Invalid RSA modulus size; it must be an integer of ' +
+      'at least 256 bits.');
+  }
+
+  // RFC 8017 3.1: e is an odd integer >= 3; an even e never yields a key
+  // (key generation loops forever), other values yield invalid keys
+  e = e || 65537;
+  if(typeof e !== 'number' || e < 3 || e > 0xffffffff || e % 2 !== 1) {
+    throw new Error('Invalid RSA public exponent; it must be an odd ' +
+      'integer from 3 to 2^32 - 1.');
+  }
 
   // create prng with api that matches BigInteger secure random
   options = options || {};
@@ -690,7 +727,7 @@ pki.rsa.createKeyPairGenerationState = function(bits, e, options) {
       state: 0,
       bits: bits,
       rng: rng,
-      eInt: e || 65537,
+      eInt: e,
       e: new BigInteger(null),
       p: null,
       q: null,
@@ -700,7 +737,8 @@ pki.rsa.createKeyPairGenerationState = function(bits, e, options) {
       num: null,
       keys: null
     };
-    rval.e.fromInt(rval.eInt);
+    // fromInt() is only correct for values below one digit (DV, >= 2^26)
+    rval.e.fromString(e.toString(16), 16);
   } else {
     throw new Error('Invalid key generation algorithm: ' + algorithm);
   }

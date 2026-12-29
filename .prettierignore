@@ -4,5 +4,5 @@ vendor/glib-0.18.5/**
 vendor/tauri-2.11.2/**
 vendor/tao-0.35.3/**
 vendor/decode-uri-component-0.5.1/**
-vendor/node-forge-1.4.4/**
+vendor/node-forge-1.6.0/**
 vendor/zod-3.25.76/**

@@ -773,6 +773,44 @@ tls.handleHelloRequest = function(c, record, length) {
 };
 
 /**
+ * Gets a cipher suite by its ID, if the connection is configured to use it.
+ *
+ * @param c the connection.
+ * @param twoBytes the ID as a two byte string.
+ *
+ * @return the cipher suite or null if it is not supported or not configured.
+ */
+var _getEnabledCipherSuite = function(c, twoBytes) {
+  var suite = tls.getCipherSuite(twoBytes);
+  for(var i = 0; suite !== null && i < c.cipherSuites.length; ++i) {
+    var id = c.cipherSuites[i].id;
+    if(id[0] === suite.id[0] && id[1] === suite.id[1]) {
+      return suite;
+    }
+  }
+  return null;
+};
+
+/**
+ * Checks if a connection can resume a session with the session's cipher suite
+ * (RFC 5246 7.4.1.2).
+ *
+ * @param c the connection.
+ * @param session the session from the session cache.
+ * @param [offered] the IDs of the cipher suites that the client offers, in hex.
+ *
+ * @return true if it can, or if the cipher suite of the session is not known.
+ */
+var _canUseCipherSuite = function(c, session, offered) {
+  var id = session.cipherSuite;
+  if(!id) {
+    return true;
+  }
+  return _getEnabledCipherSuite(c, forge.util.hexToBytes(id)) !== null &&
+    (offered === undefined || offered.match(/.{4}/g).indexOf(id) !== -1);
+};
+
+/**
  * Parses a hello message from a ClientHello or ServerHello record.
  *
  * @param record the record to parse.
@@ -874,16 +912,15 @@ tls.parseHelloMessage = function(c, record, length) {
 
     // get the chosen (ServerHello) cipher suite
     if(client) {
-      // FIXME: should be checking configured acceptable cipher suites
-      c.session.cipherSuite = tls.getCipherSuite(msg.cipher_suite);
+      // it must be one that the client offered
+      c.session.cipherSuite = _getEnabledCipherSuite(c, msg.cipher_suite);
     } else {
       // get a supported preferred (ClientHello) cipher suite
-      // choose the first supported cipher suite
+      // choose the first supported cipher suite that is configured
       var tmp = forge.util.createBuffer(msg.cipher_suites.bytes());
       while(tmp.length() > 0) {
-        // FIXME: should be checking configured acceptable suites
         // cipher suites take up 2 bytes
-        c.session.cipherSuite = tls.getCipherSuite(tmp.getBytes(2));
+        c.session.cipherSuite = _getEnabledCipherSuite(c, tmp.getBytes(2));
         if(c.session.cipherSuite !== null) {
           break;
         }
@@ -1023,6 +1060,19 @@ tls.handleServerHello = function(c, record, length) {
   // if the session ID is not blank and matches the cached one, resume
   // the session
   if(sessionId.length > 0 && sessionId === c.session.id) {
+    // the cipher suite must be the one of the session (RFC 5246 7.4.1.3)
+    var suite = c.session.cachedCipherSuite;
+    if(suite && suite !== forge.util.bytesToHex(msg.cipher_suite)) {
+      return c.error(c, {
+        message: 'Invalid cipher suite for a resumed session.',
+        send: true,
+        alert: {
+          level: tls.Alert.Level.fatal,
+          description: tls.Alert.Description.illegal_parameter
+        }
+      });
+    }
+
     // resuming session, expect a ChangeCipherSpec next
     c.expect = SCC;
     c.session.resuming = true;
@@ -1067,16 +1117,32 @@ tls.handleClientHello = function(c, record, length) {
   // get the session ID from the message
   var sessionId = msg.session_id.bytes();
 
-  // see if the given session ID is in the cache
+  // the host names the client asks for (SNI), to compare with a session's
+  var serverName = JSON.stringify(
+    c.session.extensions.server_name.serverNameList);
+
+  // see if the given session ID is in the cache; an empty session ID asks
+  // for a new session (RFC 5246 7.4.1.2)
   var session = null;
-  if(c.sessionCache) {
-    session = c.sessionCache.getSession(sessionId);
-    if(session === null) {
-      // session ID not found
+  if(sessionId.length > 0) {
+    session = c.sessionCache ? c.sessionCache.getSession(sessionId) : null;
+    if(!session) {
+      // session ID not found (returning it would mean that it is resumed)
+      session = null;
       sessionId = '';
     } else if(session.version.major !== msg.version.major ||
       session.version.minor > msg.version.minor) {
       // if session version is incompatible with client version, do not resume
+      session = null;
+      sessionId = '';
+    } else if(session.serverName !== serverName ||
+      (c.verifyClient === true && session.clientVerified !== true) ||
+      !_canUseCipherSuite(c, session, msg.cipher_suites.toHex())) {
+      // the session was established for another host name (RFC 6066 3), or
+      // this server requires a client certificate, but the session was
+      // established without one, or the session's cipher suite is not offered
+      // or not configured; keep it for connections that can use it
+      c.sessionCache.setSession(sessionId, session);
       session = null;
       sessionId = '';
     }
@@ -1089,12 +1155,18 @@ tls.handleClientHello = function(c, record, length) {
 
   // update session
   c.session.id = sessionId;
+  c.session.serverName = serverName;
   c.session.clientHelloVersion = msg.version;
   c.session.sp = {};
   if(session) {
     // use version and security parameters from resumed session
     c.version = c.session.version = session.version;
     c.session.sp = session.sp;
+    c.session.clientVerified = session.clientVerified;
+    if(session.cipherSuite) {
+      c.session.cipherSuite = tls.getCipherSuite(
+        forge.util.hexToBytes(session.cipherSuite));
+    }
   } else {
     // use highest compatible minor version
     var version;
@@ -1114,8 +1186,10 @@ tls.handleClientHello = function(c, record, length) {
     c.expect = CCC;
     c.session.resuming = true;
 
-    // get new client random
+    // use new client and server randoms (RFC 5246 F.1.4), otherwise a
+    // recorded connection could be replayed
     c.session.sp.client_random = msg.random.bytes();
+    c.session.sp.server_random = tls.createRandom().getBytes();
   } else {
     // not resuming, expect a Certificate or ClientKeyExchange
     c.expect = (c.verifyClient !== false) ? CCE : CKE;
@@ -1431,9 +1505,10 @@ tls.handleClientKeyExchange = function(c, record, length) {
     var sp = c.session.sp;
     sp.pre_master_secret = privateKey.decrypt(msg.enc_pre_master_secret);
 
-    // ensure client hello version matches first 2 bytes
+    // ensure length and that client hello version matches first 2 bytes
     var version = c.session.clientHelloVersion;
-    if(version.major !== sp.pre_master_secret.charCodeAt(0) ||
+    if(sp.pre_master_secret.length !== 48 ||
+      version.major !== sp.pre_master_secret.charCodeAt(0) ||
       version.minor !== sp.pre_master_secret.charCodeAt(1)) {
       // error, do not send alert (see BLEI attack below)
       throw new Error('TLS version rollback attack detected.');
@@ -1666,13 +1741,33 @@ tls.handleServerHelloDone = function(c, record, length) {
       type: tls.ContentType.handshake,
       data: tls.createCertificate(c)
     });
+    if(c.fail) {
+      // could not send the certificate, error already handled
+      return;
+    }
     tls.queue(c, record);
   }
 
-  // create client key exchange message
+  // create client key exchange message; encrypting the premaster secret
+  // throws if the server certificate's RSA key is rejected
+  var clientKeyExchange;
+  try {
+    clientKeyExchange = tls.createClientKeyExchange(c);
+  } catch(ex) {
+    return c.error(c, {
+      message: 'Could not encrypt the premaster secret with the server ' +
+        'certificate\'s public key.',
+      cause: ex,
+      send: true,
+      alert: {
+        level: tls.Alert.Level.fatal,
+        description: tls.Alert.Description.bad_certificate
+      }
+    });
+  }
   record = tls.createRecord(c, {
      type: tls.ContentType.handshake,
-     data: tls.createClientKeyExchange(c)
+     data: clientKeyExchange
   });
   tls.queue(c, record);
 
@@ -1680,7 +1775,12 @@ tls.handleServerHelloDone = function(c, record, length) {
   c.expect = SER;
 
   // create callback to handle client signature (for client-certs)
+  var session = c.session;
   var callback = function(c, signature) {
+    if(c.fail || c.session !== session) {
+      // connection was closed before the signature was ready
+      return;
+    }
     if(c.session.certificateRequest !== null &&
       c.session.clientCertificate !== null) {
       // create certificate verify message
@@ -1884,6 +1984,11 @@ tls.handleFinished = function(c, record, length) {
 
   // send records
   tls.flush(c);
+
+  if(c.fail || !c.open) {
+    // closed while sending
+    return;
+  }
 
   // now connected
   c.isConnected = true;
@@ -3637,7 +3742,7 @@ tls.createSessionCache = function(cache, capacity) {
 
     // store order for sessions, delete session overflow
     for(var key in cache) {
-      if(rval.order.length <= capacity) {
+      if(rval.order.length < rval.capacity) {
         rval.order.push(key);
       } else {
         delete cache[key];
@@ -3674,13 +3779,18 @@ tls.createSessionCache = function(cache, capacity) {
 
     // set a session in the cache
     rval.setSession = function(sessionId, session) {
+      var key = forge.util.bytesToHex(sessionId);
+      // replace a session with the same ID; a connection that is closed by
+      // both sides sets its session twice
+      var index = rval.order.indexOf(key);
+      if(index !== -1) {
+        rval.order.splice(index, 1);
+      }
       // remove session from cache if at capacity
       if(rval.order.length === rval.capacity) {
-        var key = rval.order.shift();
-        delete rval.cache[key];
+        delete rval.cache[rval.order.shift()];
       }
       // add session to cache
-      var key = forge.util.bytesToHex(sessionId);
       rval.order.push(key);
       rval.cache[key] = session;
     };
@@ -3757,25 +3867,32 @@ tls.createConnection = function(options) {
       ex.origin = ex.origin ||
         ((c.entity === tls.ConnectionEnd.client) ? 'client' : 'server');
 
-      // send TLS alert
+      // queue TLS alert (nothing is queued once the fail flag is set)
       if(ex.send) {
         tls.queue(c, tls.createAlert(c, ex.alert));
-        tls.flush(c);
       }
 
       // error is fatal by default
       var fatal = (ex.fatal !== false);
       if(fatal) {
-        // set fail flag
+        // set fail flag before sending the alert; tlsDataReady may pass the
+        // peer's reply to c.process(), which must not continue
         c.fail = true;
       }
 
-      // call error handler first
-      options.error(c, ex);
+      try {
+        // send TLS alert
+        if(ex.send) {
+          tls.flush(c);
+        }
+      } finally {
+        // call error handler first
+        options.error(c, ex);
 
-      if(fatal) {
-        // fatal error, close connection, do not clear fail
-        c.close(false);
+        if(fatal) {
+          // fatal error, close connection, do not clear fail
+          c.close(false);
+        }
       }
     },
     deflate: options.deflate || null,
@@ -3946,6 +4063,29 @@ tls.createConnection = function(options) {
   };
 
   /**
+   * Takes the first session that was established with the virtualHost of this
+   * client from the session cache.
+   *
+   * @return the session or null if there is none.
+   */
+  var _findSession = function() {
+    // getSession() removes the first session and setSession() appends it
+    var count = Math.max(c.sessionCache.order.length || 0, 1);
+    for(var i = 0; i < count; ++i) {
+      var session = c.sessionCache.getSession();
+      if(!session) {
+        break;
+      }
+      if(session.virtualHost === c.virtualHost &&
+        _canUseCipherSuite(c, session)) {
+        return session;
+      }
+      c.sessionCache.setSession(session.id, session);
+    }
+    return null;
+  };
+
+  /**
    * Performs a handshake using the TLS Handshake Protocol, as a client.
    *
    * This method should only be called if the connection is in client mode.
@@ -3985,15 +4125,26 @@ tls.createConnection = function(options) {
           session = c.sessionCache.getSession(sessionId);
         }
 
+        // the server certificate is not verified for a resumed session, so
+        // only resume a session with the host it was established with; its
+        // cipher suite must be offered
+        if(session && ((session.virtualHost || null) !== c.virtualHost ||
+          !_canUseCipherSuite(c, session))) {
+          c.sessionCache.setSession(sessionId, session);
+          session = null;
+        }
+
         // matching session not found in cache, clear session ID
-        if(session === null) {
+        if(!session) {
+          session = null;
           sessionId = '';
         }
       }
 
-      // no session given, grab a session from the cache, if available
-      if(sessionId.length === 0 && c.sessionCache) {
-        session = c.sessionCache.getSession();
+      // no session given, grab a session for the same host from the cache, if
+      // available; without a virtualHost, the host is not known
+      if(sessionId.length === 0 && c.sessionCache && c.virtualHost) {
+        session = _findSession();
         if(session !== null) {
           sessionId = session.id;
         }
@@ -4018,6 +4169,7 @@ tls.createConnection = function(options) {
         // only update version on connection, session version not yet set
         c.version = session.version;
         c.session.sp = session.sp;
+        c.session.cachedCipherSuite = session.cipherSuite;
       }
 
       // generate new client random
@@ -4137,9 +4289,14 @@ tls.createConnection = function(options) {
    *          be sent; to send utf-16/utf-8 string data, use the return value
    *          of util.encodeUtf8(str).
    *
-   * @return true on success, false on failure.
+   * @return true on success, false on failure, such as when the first
+   *           handshake is not complete or the connection is closed.
    */
   c.prepare = function(data) {
+    if(!c.open || c.handshakes === 0) {
+      // there are no keys, so the data would not be encrypted
+      return false;
+    }
     tls.queue(c, tls.createRecord(c, {
       type: tls.ContentType.application_data,
       data: forge.util.createBuffer(data)
@@ -4160,9 +4317,14 @@ tls.createConnection = function(options) {
    * @param [payloadLength] the payload length to use, defaults to the
    *          actual payload length.
    *
-   * @return true on success, false on failure.
+   * @return true on success, false on failure, such as when the first
+   *           handshake is not complete or the connection is closed.
    */
   c.prepareHeartbeatRequest = function(payload, payloadLength) {
+    if(!c.open || c.handshakes === 0) {
+      // there are no keys, so the payload would not be encrypted
+      return false;
+    }
     if(payload instanceof forge.util.ByteBuffer) {
       payload = payload.bytes();
     }
@@ -4184,13 +4346,27 @@ tls.createConnection = function(options) {
    * @param clearFail true to clear the fail flag (default: true).
    */
   c.close = function(clearFail) {
-    // save session if connection didn't fail
-    if(!c.fail && c.sessionCache && c.session) {
-      // only need to preserve session ID, version, and security params
+    // save session if connection didn't fail and its handshake completed
+    // (RFC 5246 7.4.1.2)
+    if(!c.fail && c.sessionCache && c.session &&
+      !c.handshaking && c.handshakes > 0) {
+      // a resumed session has no peer certificate
+      var clientVerified = c.session.resuming ?
+        c.session.clientVerified === true : !!c.peerCertificate;
+      if(c.entity !== tls.ConnectionEnd.server) {
+        clientVerified = false;
+      }
+      // only need to preserve session ID, version, cipher suite, security
+      // params, and what is checked before the session is resumed
       var session = {
         id: c.session.id,
         version: c.session.version,
-        sp: c.session.sp
+        cipherSuite: forge.util.bytesToHex(
+          String.fromCharCode.apply(null, c.session.cipherSuite.id)),
+        sp: c.session.sp,
+        virtualHost: c.virtualHost,
+        serverName: c.session.serverName,
+        clientVerified: clientVerified
       };
       session.sp.keys = null;
       c.sessionCache.setSession(session.id, session);
@@ -4313,9 +4489,14 @@ forge.tls.createSessionCache = tls.createSessionCache;
  *   server: true if the connection is server-side, false for client.
  *   sessionId: a session ID to reuse, null for a new connection.
  *   caStore: an array of certificates to trust.
- *   sessionCache: a session cache to use.
- *   cipherSuites: an optional array of cipher suites to use,
- *     see tls.CipherSuites.
+ *   sessionCache: a session cache to use. A client only resumes sessions that
+ *     were established with the same virtualHost. A server only resumes
+ *     sessions for the same host name (SNI) and, with verifyClient set to
+ *     true, sessions with a client certificate. The verify handler is not
+ *     called for a resumed session, so only share a cache between servers
+ *     that accept the same client certificates.
+ *   cipherSuites: an optional array of cipher suites to use, others are
+ *     refused, see tls.CipherSuites.
  *   connected: function(conn) called when the first handshake completes.
  *   virtualHost: the virtual server name to use in a TLS SNI extension.
  *   verifyClient: true to require a client certificate in server mode,

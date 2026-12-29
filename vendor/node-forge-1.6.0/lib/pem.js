@@ -253,7 +253,11 @@ function rtrim(str) {
 /**
  * Creates a scanner for the PEM messages in a string. It finds the same
  * matches as this regular expression, except that only the shortest label
- * followed by '-----' is tried (RFC 7468 labels can't contain '--'):
+ * followed by '-----' is tried (RFC 7468 labels can't contain '--') and
+ * that a message ends at its first matching END line (the headers group
+ * can't contain one). It throws if a BEGIN line follows another one with no
+ * END line between them, if a message with an END line doesn't match, or if
+ * the first message doesn't start a line and a later one does:
  *
  * /\s*-----BEGIN ([A-Z0-9- ]+)-----\r?\n?([\x21-\x7e\s]+?(?:\r?\n\r?\n))?
  *   ([:A-Za-z0-9+\/=\s]+?)-----END \1-----/g
@@ -317,7 +321,7 @@ function _pemMessageScanner(str) {
 
   // the headers group ends at a blank line inside the run of body chars
   // before an END line; index END lines by label, with the first such
-  // blank line
+  // blank line (or -1)
   var ends = {};
   for(var end = str.indexOf('-----END '); end !== -1;
     end = str.indexOf('-----END ', end + 1)) {
@@ -326,15 +330,39 @@ function _pemMessageScanner(str) {
     while(start > 0 && rBody.test(str.charAt(start - 1))) {
       --start;
     }
-    var blank = firstBlankLine(start, end);
-    if(endLabel !== null && blank !== -1) {
+    if(endLabel !== null) {
       var key = '$' + endLabel;
-      (ends[key] = ends[key] || []).push({end: end, blank: blank});
+      (ends[key] = ends[key] || []).push(
+        {end: end, blank: firstBlankLine(start, end)});
     }
   }
 
+  // true if the BEGIN marker at i starts a line; a byte order mark (as one
+  // char, or as UTF-8 bytes) may come before the first line
+  function startsLine(i) {
+    return i === 0 || str.charAt(i - 1) === '\n' ||
+      (i === 1 && str.charAt(0) === '\ufeff') ||
+      (i === 3 && str.substr(0, 3) === '\xef\xbb\xbf');
+  }
+
   var pos = 0;
+  var first = true;
   var headerEnd = -1;
+  var lastEnd = str.lastIndexOf('-----END ');
+
+  // OpenSSL and other parsers ignore a BEGIN marker after other text on its
+  // line, and read a later message; reject the first message if they differ
+  // (the bytes of a byte order mark are other text if the string is encoded
+  // as UTF-8 again)
+  function checkFirst(begin) {
+    if(first &&
+      (!startsLine(begin) || str.charAt(begin - 1) === '\xbf') &&
+      str.indexOf('\n-----BEGIN ', begin) !== -1) {
+      throw new Error('Invalid PEM formatted message.');
+    }
+    first = false;
+  }
+
   return {
     next: function() {
       var begin;
@@ -346,6 +374,15 @@ function _pemMessageScanner(str) {
         }
         var q = begin + 16 + label.length;
 
+        // a message can't contain another BEGIN line; other parsers read the
+        // first message, so don't skip an unclosed one
+        if(startsLine(begin) && begin < lastEnd) {
+          var nextBegin = str.indexOf('\n-----BEGIN ', q);
+          if(nextBegin !== -1 && nextBegin < str.indexOf('-----END ', q)) {
+            throw new Error('Invalid PEM formatted message.');
+          }
+        }
+
         // the body is the run of body chars that ends at a matching END line
         var bodyEnd = indexOfRegex(rNotBody, q);
         var bodyEndOk = str.substr(bodyEnd, 9) === '-----END ' &&
@@ -354,7 +391,8 @@ function _pemMessageScanner(str) {
         if(q > headerEnd) {
           headerEnd = indexOfRegex(rNotHeader, q);
         }
-        // first later matching END line with a blank line before it
+        // first matching END line after the body chars; a message ends
+        // at its first matching END line, so headers never span one
         var later = null;
         var list = ends['$' + label];
         if(list) {
@@ -389,22 +427,30 @@ function _pemMessageScanner(str) {
           // body and the END line follow
           var blank = bodyEndOk ? firstBlankLine(t + 1, bodyEnd) : -1;
           var end = bodyEnd;
-          if(blank === -1 && later) {
+          if(!bodyEndOk && later) {
             blank = later.blank;
             end = later.end;
           }
           if(blank !== -1 && blank <= headerEnd) {
             var v = blankLineEnd(blank);
+            checkFirst(begin);
             pos = end + 14 + label.length;
             return [str.substring(begin, pos), label,
               str.substring(t, v), str.substring(v, end)];
           }
           // no headers
           if(bodyEndOk && t < bodyEnd) {
+            checkFirst(begin);
             pos = bodyEnd + 14 + label.length;
             return [str.substring(begin, pos), label,
               undefined, str.substring(t, bodyEnd)];
           }
+        }
+
+        // the message has an END line, but is malformed; other parsers may
+        // still read it, so don't skip it
+        if(list && list[list.length - 1].end > begin && startsLine(begin)) {
+          throw new Error('Invalid PEM formatted message.');
         }
       }
       return null;

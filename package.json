@@ -247,7 +247,7 @@
   ],
   "dependencies": {
     "decode-uri-component": "file:vendor/decode-uri-component-0.5.1",
-    "node-forge": "file:vendor/node-forge-1.4.4"
+    "node-forge": "file:vendor/node-forge-1.6.0"
   },
   "overrides": {
     "@expo/cli": {
