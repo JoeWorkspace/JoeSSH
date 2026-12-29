@@ -315,6 +315,14 @@ Transports
 
 Provides a native javascript client and server-side [TLS][] implementation.
 
+Certificate chains are checked with `pki.verifyCertificateChain()`. This does
+not check host names or extended key usage: a certificate for any host, or one
+that was only issued for another purpose, such as code signing, is accepted if
+its chain is valid. Check both in the `verify` callback. If a certificate has an
+extended key usage extension, `cert.getExtension('extKeyUsage')` returns it,
+with `serverAuth` and `clientAuth` set to `true` if it allows them. If the
+extension is critical, the certificate is always rejected.
+
 __Examples__
 
 ```js
@@ -329,12 +337,24 @@ var client = forge.tls.createConnection({
     forge.tls.CipherSuites.TLS_RSA_WITH_AES_256_CBC_SHA],
   virtualHost: 'example.com',
   verify: function(connection, verified, depth, certs) {
-    if(depth === 0) {
-      var cn = certs[0].subject.getField('CN').value;
-      if(cn !== 'example.com') {
+    // forge doesn't check the host name; keep any error in `verified`
+    if(verified === true && depth === 0) {
+      // use the DNS names in subjectAltName, and the common name only if
+      // there are none (this example doesn't support wildcards)
+      var san = certs[0].getExtension({id: '2.5.29.17'});
+      var names = (san && san.altNames || []).filter(function(altName) {
+        return altName.type === 2;
+      });
+      if(names.length === 0) {
+        names = [certs[0].subject.getField('CN')];
+      }
+      var matches = names.some(function(name) {
+        return name && name.value === 'example.com';
+      });
+      if(!matches) {
         verified = {
           alert: forge.tls.Alert.Description.bad_certificate,
-          message: 'Certificate common name does not match hostname.'
+          message: 'Certificate name does not match hostname.'
         };
       }
     }
@@ -873,7 +893,6 @@ var keypair = ed25519.generateKeyPair();
 var seed = forge.random.getBytesSync(32);
 var keypair = ed25519.generateKeyPair({seed: seed});
 
-
 // sign a UTF-8 message
 var signature = ED25519.sign({
   message: 'test',
@@ -1407,6 +1426,11 @@ var encryptedPrivateKeyInfo = pki.encryptPrivateKeyInfo(
 var privateKeyInfo = pki.decryptPrivateKeyInfo(
   encryptedPrivateKeyInfo, 'myCustomPasswordHere');
 
+// iteration counts above forge.pbe.maxIterations (default 1000000) are
+// rejected when decrypting, since the count comes from the encrypted data;
+// raise it to read keys that use more iterations
+forge.pbe.maxIterations = 2000000;
+
 // converts an EncryptedPrivateKeyInfo to PEM
 var pem = pki.encryptedPrivateKeyToPem(encryptedPrivateKeyInfo);
 
@@ -1516,6 +1540,13 @@ Provides the cryptographic archive file format from [PKCS#12][].
 **Note for Chrome/Firefox/iOS/similar users**: If you have trouble importing
 a PKCS#12 container, try using the TripleDES algorithm. It can be passed
 to `forge.pkcs12.toPkcs12Asn1` using the `{algorithm: '3des'}` option.
+
+**Note**: `forge.pkcs12.pkcs12FromAsn1` rejects MAC and encryption iteration
+counts above `forge.pbe.maxIterations` (default 1000000). The counts come
+from the file and key derivation is synchronous, so the limit keeps a small
+crafted file from blocking for hours. The counts of all encrypted parts of a
+file may add up to at most 10 times this limit. Raise it to read files that use
+more iterations.
 
 __Examples__
 

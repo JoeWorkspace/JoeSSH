@@ -42,6 +42,47 @@ var pki = forge.pki = forge.pki || {};
 module.exports = pki.pbe = forge.pbe = forge.pbe || {};
 var oids = pki.oids;
 
+/**
+ * Sets the maximum iteration count accepted when reading password-based
+ * encryption parameters (PBES2, PKCS#12 PBE) and PKCS#12 MACs. The count
+ * comes from the data being read, and key derivation runs synchronously,
+ * so an unbounded count lets a small file block for hours. Raise it to
+ * read data that uses more iterations. The counts of all encrypted parts of
+ * a PKCS#12 file may add up to at most 10 times this value. Counts chosen
+ * when encrypting are not limited.
+ */
+pki.pbe.maxIterations = 1000000;
+
+/**
+ * Reads an iteration count from encrypted data. Throws if it is above
+ * pbe.maxIterations.
+ *
+ * @param bytes the value of the iteration count's INTEGER.
+ * @param name the name of the count for the error message.
+ * @param [total] an object with the number of iterations done for the same
+ *          file as 'iterations', to limit and update.
+ *
+ * @return the iteration count.
+ */
+function _readIterations(bytes, name, total) {
+  // throws if larger than 32 bits
+  var count = asn1.derToInteger(bytes);
+  if(count > pki.pbe.maxIterations) {
+    throw new Error(name + ' iteration count is greater than the maximum ' +
+      'of ' + pki.pbe.maxIterations + ' (pbe.maxIterations).');
+  }
+  if(total) {
+    // a small file can have many encrypted parts
+    total.iterations += Math.max(count, 1);
+    if(total.iterations > 10 * pki.pbe.maxIterations) {
+      throw new Error('PKCS#12 iteration counts add up to more than the ' +
+        'maximum of ' + (10 * pki.pbe.maxIterations) +
+        ' (10 * pbe.maxIterations).');
+    }
+  }
+  return count;
+}
+
 // validator for an EncryptedPrivateKeyInfo structure
 // Note: Currently only works w/algorithm params
 var encryptedPrivateKeyValidator = {
@@ -351,10 +392,11 @@ pki.encryptPrivateKeyInfo = function(obj, password, options) {
  *
  * @param obj the ASN.1 EncryptedPrivateKeyInfo object.
  * @param password the password to decrypt with.
+ * @param [total] for internal use, see _readIterations().
  *
  * @return the ASN.1 PrivateKeyInfo on success, null on failure.
  */
-pki.decryptPrivateKeyInfo = function(obj, password) {
+pki.decryptPrivateKeyInfo = function(obj, password, total) {
   var rval = null;
 
   // get PBE params
@@ -369,7 +411,8 @@ pki.decryptPrivateKeyInfo = function(obj, password) {
 
   // get cipher
   var oid = asn1.derToOid(capture.encryptionOid);
-  var cipher = pki.pbe.getCipher(oid, capture.encryptionParams, password);
+  var cipher = pki.pbe.getCipher(
+    oid, capture.encryptionParams, password, total);
 
   // get encrypted data
   var encrypted = forge.util.createBuffer(capture.encryptedData);
@@ -754,17 +797,18 @@ pki.pbe.generatePkcs12Key = function(password, salt, id, iter, n, md) {
  * @param oid the OID (in string notation).
  * @param params the ASN.1 params object.
  * @param password the password to decrypt with.
+ * @param [total] for internal use, see _readIterations().
  *
  * @return new cipher object instance.
  */
-pki.pbe.getCipher = function(oid, params, password) {
+pki.pbe.getCipher = function(oid, params, password, total) {
   switch(oid) {
   case pki.oids['pkcs5PBES2']:
-    return pki.pbe.getCipherForPBES2(oid, params, password);
+    return pki.pbe.getCipherForPBES2(oid, params, password, total);
 
   case pki.oids['pbeWithSHAAnd3-KeyTripleDES-CBC']:
   case pki.oids['pbewithSHAAnd40BitRC2-CBC']:
-    return pki.pbe.getCipherForPKCS12PBE(oid, params, password);
+    return pki.pbe.getCipherForPKCS12PBE(oid, params, password, total);
 
   default:
     var error = new Error('Cannot read encrypted PBE data block. Unsupported OID.');
@@ -787,10 +831,11 @@ pki.pbe.getCipher = function(oid, params, password) {
  * @param oid the PKCS#5 PBKDF2 OID (in string notation).
  * @param params the ASN.1 PBES2-params object.
  * @param password the password to decrypt with.
+ * @param [total] for internal use, see _readIterations().
  *
  * @return new cipher object instance.
  */
-pki.pbe.getCipherForPBES2 = function(oid, params, password) {
+pki.pbe.getCipherForPBES2 = function(oid, params, password, total) {
   // get PBE params
   var capture = {};
   var errors = [];
@@ -826,8 +871,10 @@ pki.pbe.getCipherForPBES2 = function(oid, params, password) {
 
   // set PBE params
   var salt = capture.kdfSalt;
-  var count = forge.util.createBuffer(capture.kdfIterationCount);
-  count = count.getInt(count.length() << 3);
+  var count = _readIterations(capture.kdfIterationCount, 'PBES2', total);
+  if(count < 1) {
+    throw new Error('PBES2 iteration count must be >= 1.');
+  }
   var dkLen;
   var cipherFn;
   switch(pki.oids[oid]) {
@@ -874,10 +921,11 @@ pki.pbe.getCipherForPBES2 = function(oid, params, password) {
  * @param oid The PKCS#12 PBE OID (in string notation).
  * @param params The ASN.1 PKCS#12 PBE-params object.
  * @param password The password to decrypt with.
+ * @param [total] For internal use, see _readIterations().
  *
  * @return the new cipher object instance.
  */
-pki.pbe.getCipherForPKCS12PBE = function(oid, params, password) {
+pki.pbe.getCipherForPKCS12PBE = function(oid, params, password, total) {
   // get PBE params
   var capture = {};
   var errors = [];
@@ -889,8 +937,7 @@ pki.pbe.getCipherForPKCS12PBE = function(oid, params, password) {
   }
 
   var salt = forge.util.createBuffer(capture.salt);
-  var count = forge.util.createBuffer(capture.iterations);
-  count = count.getInt(count.length() << 3);
+  var count = _readIterations(capture.iterations, 'PKCS#12 PBE', total);
 
   var dkLen, dIvLen, cipherFn;
   switch(oid) {

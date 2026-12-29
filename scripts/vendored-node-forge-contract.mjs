@@ -13,22 +13,22 @@ export function assertVerifiedNodeForge(record) {
 // cryptographic regression review. Editable package metadata is not authority.
 export const NODE_FORGE_REGISTRATION = deepFreeze({
   "name": "node-forge",
-  "version": "1.4.4",
-  "path": "vendor/node-forge-1.4.4",
-  "dependencySpec": "file:vendor/node-forge-1.4.4",
-  "metadataSha256": "3a0a9269dacd6adbb2ed6f00c162d41b60ffc29b2720386dcf7694e4693448b9",
-  "archive": "https://registry.npmjs.org/node-forge/-/node-forge-1.4.4.tgz",
-  "integrity": "sha512-T6VRRpF3+czIGcXW/LOeoD7Ej28d8CF1UMEAbJyJRUtYMvyXAgxUPW2kbUibumvV9LiUQAznJOFyeYclzSJMMg==",
-  "shasum": "4f4c87f12432a21acc61fff9a0a00803e19d46da",
-  "archiveSha256": "937c17038c0a56146b282bbd8e0790579f454718b27251ce34ba0832b6bec273",
+  "version": "1.6.0",
+  "path": "vendor/node-forge-1.6.0",
+  "dependencySpec": "file:vendor/node-forge-1.6.0",
+  "metadataSha256": "ee031a1c0d8ea3dd1ccc78dc43d80871c1703444e423a1967a661d8243cc6fac",
+  "archive": "https://registry.npmjs.org/node-forge/-/node-forge-1.6.0.tgz",
+  "integrity": "sha512-MB+160A8MGJsG0/G+C7SGrCWEsgVwEjEREP5IVhzAQjXZjOkxAffAI3PkS7ZzWgwR3goxvSmh+AC7udl/1T0dA==",
+  "shasum": "ab62720b52dc853e5540ddb7af88d29c5229bf4a",
+  "archiveSha256": "b60fb5722f60fa06e511cc7f127e66a589eb993c998b4204e248cfbf1830842e",
   "repository": "https://github.com/digitalbazaar/forge",
-  "gitCommit": "7437e75874da8b4cffaf19ab0345696b7b2b1f31",
+  "gitCommit": "7356f11cbc54cefec0e7217a5869391f92ee780d",
   "license": "(BSD-3-Clause OR GPL-2.0)",
   "licenseSha256": "f63ff0e4e239244aa79280da2dd4811a0469e5e201caf5cbc0d97c3a1dff8e82",
   "sourceAdjustments": {
     "README.md": {
-      "originalSha256": "0a3c97eda62bfb0e9afa006523ab9843278cebf7585e32a41788f6b8528effa6",
-      "sha256": "926f2b3d99c715038ff9f8dca53ab07f1d0ab28492fdd190eefb5992d2c4d44c",
+      "originalSha256": "8d663457837bd23b1d5056e4442cd07a4f3eb67d741baa18da6c6e22aa4820a6",
+      "sha256": "857f89b876b662c2acf7685e0555bcad5297f8405c621300b7444603b6a147e3",
       "reason": "Remove the previously reviewed duplicate password-derived seed example."
     }
   },

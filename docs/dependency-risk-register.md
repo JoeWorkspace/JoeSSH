@@ -148,34 +148,35 @@ recognizing the shared Expo parent. Raw reports still contain five high paths
 for these two repaired defects. Retain the failed CI and original reports;
 fresh protected CI and candidate qualification remain required for release.
 
-### node-forge 1.4.4 supersedes the 1.4.2 distribution
+### node-forge 1.6.0 supersedes the 1.4.4 distribution
 
 The installed Expo toolchain now uses the verified, Node-only distribution of
-upstream `node-forge 1.4.4`. The 1.4.2 pin was retired, not exempted: five
-advisories published against `<=1.4.2` (and one against `<=1.4.3`) make the
-"a fresh audit of the original identity must contain zero findings" contract
-unsatisfiable at that version. The contract is unchanged; the pin moved.
+upstream `node-forge 1.6.0`. A fresh audit of the former 1.4.4 identity began
+reporting newly published advisories, including two high findings. The contract
+is unchanged and no finding was exempted. The pin moved to the first audited
+upstream release with an empty report.
 
-| Advisory            | Severity | Affected range    |
-| ------------------- | -------- | ----------------- |
-| GHSA-6889-vf6x-f3g5 | low      | `<=1.4.2`         |
-| GHSA-w4xr-hqv8-ch44 | moderate | `<=1.4.2`         |
-| GHSA-j8rw-jp99-435v | moderate | `<=1.4.2`         |
-| GHSA-6cv4-p8m7-4r25 | moderate | `>=0.1.2 <=1.4.2` |
-| GHSA-w73w-hhm4-q25p | low      | `<=1.4.3`         |
+| Advisory | Severity | Affected range |
+| --- | --- | --- |
+| GHSA-4f24-j528-49r3 | low | `<1.5.0` |
+| GHSA-8vcw-c7rf-mfwq | low | `>=1.4.3 <1.5.0` |
+| GHSA-v27q-xm59-5w47 | moderate | `<=1.4.5` |
+| GHSA-j9p8-jr9h-jf4f | moderate | `<1.5.0` |
+| GHSA-9qhm-wq3j-j774 | high | `>=1.4.3 <1.5.0` |
+| GHSA-q5xr-2c22-5qfr | high | `<=1.4.5` |
+| GHSA-cr65-7wx4-q5vw | low | `>=1.4.3 <=1.4.5` |
 
-A fresh `npm audit` of the official 1.4.4 registry identity returns
-`vulnerabilities: {}` and all-zero metadata counters. No advisory recognition,
-severity exception, or finding exemption was added; the gate still blocks on
-any finding, including low.
+A fresh `npm audit` of the official 1.6.0 registry identity returns
+`vulnerabilities: {}` and all-zero metadata counters. The release gate still
+blocks on any new finding, including low.
 
 ### Historical October 28 note: node-forge upstream update
 
 On October 28, the Expo toolchain used the verified, Node-only distribution of
 upstream `node-forge 1.4.2`. The previous 1.4.0 RSA backport and its special
 advisory recognition were retired at that point. This entry is retained for
-audit chronology. The current installed version is `node-forge 1.4.4`, and its
-active audit contract is documented in the 1.4.4 section above. Full and
+audit chronology. The current installed version is `node-forge 1.6.0`, and its
+active audit contract is documented in the 1.6.0 section above. Full and
 production audit JSON remain unmodified.
 
 The current npm report also contains the independently source-verified Zod v3

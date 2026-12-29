@@ -1,6 +1,6 @@
 {
   "name": "atlasterm",
-  "version": "0.1.0-beta.30",
+  "version": "0.1.0-beta.31",
   "private": true,
   "description": "JoeSSH monorepo for a local-first SSH, terminal, SFTP, forwarding, sync, and team workspace product.",
   "license": "MIT",
@@ -247,7 +247,7 @@
   ],
   "dependencies": {
     "decode-uri-component": "file:vendor/decode-uri-component-0.5.1",
-    "node-forge": "file:vendor/node-forge-1.4.4"
+    "node-forge": "file:vendor/node-forge-1.6.0"
   },
   "overrides": {
     "@expo/cli": {
