@@ -7,6 +7,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.0-beta.31] - 2026-12-29
+
+> Microsoft Store maintenance candidate for `1.1.31.0`. Protected source build,
+> native qualification, certification and publication remain separate gates.
+
+### Fixed
+
+- Upgrade the vendored Node-only `node-forge` source to the upstream `1.6.0`
+  release and retain exact source identity, provenance and audit checks.
+- Record the seven newly observed advisories from the former `1.4.4` source and
+  verify zero original audit findings for the installed `1.6.0` source.
+
+### Changed
+
+- Advance application metadata to `0.1.0-beta.31` / MSIX `1.1.31.0` so the
+  Store candidate uses a new immutable package identity.
+
 ## [0.1.0-beta.30] - 2026-10-24
 
 > Microsoft Store maintenance candidate for `1.1.30.0`. Protected source build,

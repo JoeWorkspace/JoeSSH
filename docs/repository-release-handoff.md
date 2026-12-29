@@ -1,11 +1,12 @@
-> 2026-10-24: The current maintenance candidate is `0.1.0-beta.30` / MSIX
-> `1.1.30.0`, based on protected-main beta.29 source plus the reviewed fixes.
+> 2026-12-29: The current maintenance candidate is `0.1.0-beta.31` / MSIX
+> `1.1.31.0`, based on the protected-main beta.30 source plus the reviewed
+> node-forge 1.6.0 security maintenance.
 > Partner Center verified Submission 8 / `1.1.29.0` as currently published on
 > 2026-10-24; use that version as the new upgrade baseline. Use the
-> [maintenance release entry](desktop-maintenance-release-2026-09.md) and
-> [beta.30 notes](release-notes/0.1.0-beta.30.md). Earlier package, tag and
-> qualification statements below are historical references. A future source-only
-> tag is `v0.1.0-beta.30`; create it only after the exact-candidate gates pass.
+> [beta.31 notes](release-notes/0.1.0-beta.31.md). Earlier package, tag and
+> qualification statements below are historical references. The source-only
+> tag for this candidate is `v0.1.0-beta.31`; create it only after the
+> exact-candidate gates pass.
 
 # Repository Release Handoff Playbook
 
